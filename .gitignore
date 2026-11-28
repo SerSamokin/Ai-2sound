@@ -4,3 +4,4 @@ app/build/
 signing/
 *.apk
 local.properties
+ci_build.log

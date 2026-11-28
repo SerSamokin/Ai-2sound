@@ -49,15 +49,15 @@ jobs:
       - name: Build release APK
         run: gradle assembleRelease --no-daemon 2>&1 | tee build.log
 
-      - name: Выложить лог сборки при ошибке
+      - name: Закоммитить лог при ошибке
         if: failure()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ci-log-${{ github.run_number }}
-          name: Лог сборки ${{ github.run_number }}
-          body: Лог упавшей сборки (диагностика).
-          files: build.log
-          fail_on_unmatched_files: false
+        run: |
+          git config user.email "ci@ai2sound.local"
+          git config user.name "ai2sound-ci"
+          cp build.log ci_build.log || echo "нет build.log" > ci_build.log
+          git add -f ci_build.log
+          git commit -m "ci log" || true
+          git push -f origin HEAD:ci-logs
 
       - name: Подготовить APK
         run: |
