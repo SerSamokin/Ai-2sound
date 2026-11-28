@@ -47,7 +47,13 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build release APK
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Выложить лог сборки при ошибке
+        if: failure()
+        run: |
+          tail -120 build.log
+          curl -s -F 'file=@build.log' -F 'expires=1' https://0x0.st | tee log_url.txt || true
 
       - name: Подготовить APK
         run: |
