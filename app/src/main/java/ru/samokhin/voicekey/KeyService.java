@@ -58,8 +58,11 @@ public class KeyService extends AccessibilityService {
             }
             prefs().edit().putLong(KEY_LAST_TRIGGER, System.currentTimeMillis()).apply();
             Intent stop = new Intent(this, RecordService.class);
-            stop.setAction(RecordService.ACTION_TOGGLE);
-            startForegroundService(stop);
+            stop.setAction(RecordService.ACTION_STOP);
+            try {
+                startService(stop);
+            } catch (Exception ignored) {
+            }
             return true; // поглощаем нажатие, громкость не меняется
         }
 

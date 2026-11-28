@@ -11,6 +11,7 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -25,6 +26,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PERMS = 42;
     private static final int REQ_PHOTO = 43;
+    private static final String CAMERA_PREFS = "camera_pending";
 
     private Uri pendingPhoto;
     private Uri pendingCameraFile;
@@ -33,6 +35,7 @@ public class MainActivity extends Activity {
     private TextView bigStatus;
     private TextView timerText;
     private TextView pathText;
+    private TextView uploadStatus;
     private Button rec;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
@@ -92,6 +95,7 @@ public class MainActivity extends Activity {
             startForegroundService(new Intent(this, StandbyService.class));
         } catch (Exception ignored) {
         }
+        UploadJobService.schedule(this);
 
         rec = new Button(this);
         rec.setText("Начать запись");
@@ -173,6 +177,54 @@ public class MainActivity extends Activity {
         tileHint.setText("Плитка в шторке: опустите шторок дважды → «Изменить плитки» → перетащите «Запись Ai-2sound».");
         root.addView(tileHint);
 
+        TextView upHeader = new TextView(this);
+        upHeader.setText("Отправка на сервер");
+        upHeader.setTextSize(18);
+        upHeader.setPadding(0, dp(24), 0, dp(8));
+        root.addView(upHeader);
+
+        TextView upHint = new TextView(this);
+        upHint.setTextSize(13);
+        upHint.setText("Сессии уходят на VPS по Wi-Fi и мобильной сети. После ответа сервера сессия удаляется с телефона.");
+        root.addView(upHint);
+
+        EditText urlField = new EditText(this);
+        urlField.setHint("https://ai2sound.aptupass.com");
+        urlField.setText(UploadConfig.url(this));
+        urlField.setSingleLine(true);
+        urlField.setTextSize(14);
+        root.addView(urlField, wideEdit());
+
+        EditText tokenField = new EditText(this);
+        tokenField.setHint("Bearer-токен");
+        tokenField.setText(UploadConfig.token(this));
+        tokenField.setSingleLine(true);
+        tokenField.setTextSize(14);
+        root.addView(tokenField, wideEdit());
+
+        Button saveUp = new Button(this);
+        saveUp.setText("Сохранить адрес и токен");
+        saveUp.setOnClickListener(v -> {
+            UploadConfig.save(this, urlField.getText().toString(), tokenField.getText().toString());
+            UploadJobService.schedule(this);
+            toast("Сохранено, отправка включена");
+            updateUploadStatus();
+        });
+        root.addView(saveUp, wide());
+
+        Button sendNow = new Button(this);
+        sendNow.setText("Отправить сейчас");
+        sendNow.setOnClickListener(v -> {
+            UploadJobService.runNow(this);
+            toast("Отправка запущена");
+        });
+        root.addView(sendNow, wide());
+
+        uploadStatus = new TextView(this);
+        uploadStatus.setTextSize(13);
+        uploadStatus.setPadding(0, dp(8), 0, 0);
+        root.addView(uploadStatus);
+
         setContentView(scroll);
     }
 
@@ -223,6 +275,7 @@ public class MainActivity extends Activity {
         } else {
             rec.setText("Начать запись");
         }
+        updateUploadStatus();
     }
 
     private boolean isAccessibilityEnabled() {
@@ -252,6 +305,39 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(64));
         lp.setMargins(0, dp(4), 0, dp(4));
         return lp;
+    }
+
+    private LinearLayout.LayoutParams wideEdit() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(2));
+        return lp;
+    }
+
+    private void updateUploadStatus() {
+        if (uploadStatus == null) {
+            return;
+        }
+        java.util.List<String> all = SessionStore.sessions(this);
+        int pending = 0;
+        int rejected = 0;
+        for (String s : all) {
+            String st = UploadConfig.status(this, s);
+            if (st == null) {
+                pending++;
+            } else if (st.startsWith("rejected:")) {
+                rejected++;
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(UploadConfig.configured(this)
+                ? "Сервер: " + UploadConfig.url(this)
+                : "Сервер не настроен — впишите адрес и токен");
+        sb.append("\nСессий на телефоне: ").append(all.size()).append(", ждут отправки: ").append(pending);
+        if (rejected > 0) {
+            sb.append(", отклонено сервером: ").append(rejected);
+        }
+        uploadStatus.setText(sb.toString());
     }
 
     private void askPermissions() {
@@ -291,9 +377,14 @@ public class MainActivity extends Activity {
             }
             grantUriPermission(ri.activityInfo.packageName, uri,
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClipData(android.content.ClipData.newRawUri("", uri));
             pendingCameraFile = uri;
             pendingCameraPath = out;
             pendingPhoto = null;
+            getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE).edit()
+                    .putString("pending_uri", uri.toString())
+                    .putString("pending_path", out.getAbsolutePath())
+                    .apply();
             startActivityForResult(i, REQ_PHOTO);
         } catch (Exception e) {
             toast("Камера недоступна: " + e.getClass().getSimpleName()
@@ -321,6 +412,18 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PHOTO) {
             return;
+        }
+        // HyperOS мог выгрузить Activity: поля пусты — восстанавливаем из prefs.
+        if (pendingCameraFile == null) {
+            android.content.SharedPreferences cp = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+            String savedUri = cp.getString("pending_uri", null);
+            String savedPath = cp.getString("pending_path", null);
+            if (savedUri != null) {
+                pendingCameraFile = Uri.parse(savedUri);
+            }
+            if (savedPath != null) {
+                pendingCameraPath = new java.io.File(savedPath);
+            }
         }
         if (resultCode == RESULT_OK) {
             try {
@@ -352,6 +455,7 @@ public class MainActivity extends Activity {
         pendingPhoto = null;
         pendingCameraFile = null;
         pendingCameraPath = null;
+        getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE).edit().clear().apply();
     }
 
     private void toast(String s) {

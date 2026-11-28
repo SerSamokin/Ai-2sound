@@ -29,6 +29,7 @@ import java.util.Locale;
 public class RecordService extends Service {
 
     public static final String ACTION_TOGGLE = "ru.samokhin.voicekey.TOGGLE";
+    public static final String ACTION_STOP = "ru.samokhin.voicekey.STOP";
     public static volatile boolean recording = false;
     /** Время старта текущей записи (0 — записи нет) и путь последнего файла. */
     public static volatile long startedAt = 0L;
@@ -36,7 +37,8 @@ public class RecordService extends Service {
     public static volatile String lastFile = null;
     public static final int NOTIF_STANDBY = 78;
 
-    private static final String CHANNEL = "voicekey";
+    private static final String CHANNEL_RECORD = "voicekey_record";
+    private static final String CHANNEL_STANDBY = "voicekey_standby";
     private static final int NOTIF_ID = 77;
     private static final int NOTIF_SAVED = 79;
     private static final int MAX_MS = 15 * 60 * 1000;
@@ -51,6 +53,14 @@ public class RecordService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            if (recording) {
+                stopRecording();
+            } else {
+                stopSelf();
+            }
+            return START_NOT_STICKY;
+        }
         if (ACTION_TOGGLE.equals(action)) {
             if (recording) {
                 stopRecording();
@@ -101,6 +111,7 @@ public class RecordService extends Service {
             recording = true;
             acquireWakeLock();
             handler.postDelayed(autoStop, MAX_MS);
+            refreshTile();
             vibrate(70);
             toast("Запись началась");
         } catch (Exception e) {
@@ -137,6 +148,7 @@ public class RecordService extends Service {
     private void cleanup(boolean keep) {
         recording = false;
         startedAt = 0L;
+        refreshTile();
         releaseWakeLock();
         handler.removeCallbacks(autoStop);
         try {
@@ -161,7 +173,23 @@ public class RecordService extends Service {
             }
         }
         if (!keep) {
-            SessionStore.discard(this);
+            // Короткая запись: убираем только её, фото и рисунок этой сессии не трогаем.
+            String session = SessionStore.activeName(this);
+            boolean hasOther = false;
+            if (session != null) {
+                String audio = lastFile;
+                for (String[] f : SessionStore.files(this, session)) {
+                    if (!f[0].equals(audio) && !"meta.json".equals(f[0])) {
+                        hasOther = true;
+                        break;
+                    }
+                }
+            }
+            if (hasOther) {
+                SessionStore.end(this);
+            } else {
+                SessionStore.discard(this);
+            }
         }
         uri = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -192,10 +220,24 @@ public class RecordService extends Service {
         wakeLock = null;
     }
 
-    private void ensureChannel(NotificationManager nm) {
-        if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "Запись голоса", NotificationManager.IMPORTANCE_LOW);
+    /** Два разных канала: важность уже созданного канала поднять нельзя, поэтому
+     *  дежурный (MIN) и запись (DEFAULT) разведены навсегда. */
+    private void ensureRecordChannel(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL_RECORD) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_RECORD, "Запись голоса", NotificationManager.IMPORTANCE_DEFAULT);
             ch.setShowBadge(false);
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private void ensureStandbyChannel(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL_STANDBY) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_STANDBY, "Ai-2sound: дежурный режим", NotificationManager.IMPORTANCE_MIN);
+            ch.setShowBadge(false);
+            ch.setSound(null, null);
+            ch.enableVibration(false);
             nm.createNotificationChannel(ch);
         }
     }
@@ -203,13 +245,13 @@ public class RecordService extends Service {
     /** Живое уведомление: хронометр, путь сохранения и кнопка «Стоп». */
     private Notification recordingNotification(String folder, String file) {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        ensureChannel(nm);
+        ensureRecordChannel(nm);
         Intent stop = new Intent(this, RecordService.class);
-        stop.setAction(ACTION_TOGGLE);
+        stop.setAction(ACTION_STOP);
         PendingIntent pi = PendingIntent.getService(this, 1, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String where = (folder == null ? "" : folder) + (file == null ? "" : file);
-        return new Notification.Builder(this, CHANNEL)
+        return new Notification.Builder(this, CHANNEL_RECORD)
                 .setContentTitle("Идёт запись")
                 .setContentText(where)
                 .setStyle(new Notification.BigTextStyle().bigText(
@@ -227,12 +269,12 @@ public class RecordService extends Service {
     private void savedNotification(String folder, String file, long ms) {
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
-            ensureChannel(nm);
+            ensureRecordChannel(nm);
             if (nm == null) {
                 return;
             }
             String where = (folder == null ? "" : folder) + (file == null ? "" : file);
-            Notification n = new Notification.Builder(this, CHANNEL)
+            Notification n = new Notification.Builder(this, CHANNEL_RECORD)
                     .setContentTitle("Запись сохранена")
                     .setContentText(duration(ms) + " · " + where)
                     .setStyle(new Notification.BigTextStyle().bigText(duration(ms) + "\n" + where))
@@ -250,15 +292,13 @@ public class RecordService extends Service {
         return String.format(Locale.US, "%02d:%02d", total / 60, total % 60);
     }
 
-    private Notification notification(String title, String text) {
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        ensureChannel(nm);
-        return new Notification.Builder(this, CHANNEL)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setOngoing(true)
-                .build();
+    /** Плитка в шторке не узнаёт о смене состояния сама — просим её обновиться. */
+    private void refreshTile() {
+        try {
+            android.service.quicksettings.TileService.requestListeningState(this,
+                    new android.content.ComponentName(this, RecordTileService.class));
+        } catch (Exception ignored) {
+        }
     }
 
     private void vibrate(int ms) {
@@ -293,15 +333,17 @@ public class RecordService extends Service {
         return null;
     }
 
-    /** Тихие уведомления дежурного сервиса. */
+    /** Тихие уведомления дежурного сервиса (отдельный канал MIN). */
     public static Notification standbyNotification(android.content.Context ctx) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE);
-        if (android.os.Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "Ai-2sound", NotificationManager.IMPORTANCE_MIN);
+        if (android.os.Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL_STANDBY) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_STANDBY, "Ai-2sound: дежурный режим", NotificationManager.IMPORTANCE_MIN);
             ch.setShowBadge(false);
+            ch.setSound(null, null);
+            ch.enableVibration(false);
             nm.createNotificationChannel(ch);
         }
-        return new Notification.Builder(ctx, CHANNEL)
+        return new Notification.Builder(ctx, CHANNEL_STANDBY)
                 .setContentTitle("Ai-2sound готов к записи")
                 .setContentText("Двойное нажатие «громкость вниз» — запись")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)

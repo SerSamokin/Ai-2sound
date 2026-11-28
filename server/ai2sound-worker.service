@@ -1,0 +1,22 @@
+[Unit]
+Description=Ai-2sound worker (whisper + DeepSeek)
+After=network.target ai2sound-api.service
+
+[Service]
+Type=simple
+User=ai2sound
+Group=ai2sound
+EnvironmentFile=/srv/ai2sound/config.env
+Environment=HOME=/srv/ai2sound/home
+WorkingDirectory=/srv/ai2sound/app
+ExecStart=/srv/ai2sound/venv/bin/python /srv/ai2sound/app/worker.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/ai2sound/data /srv/ai2sound/home
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

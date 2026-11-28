@@ -20,6 +20,7 @@ import time
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 BASE = pathlib.Path(os.environ.get("AI2SOUND_HOME", "/srv/ai2sound"))
 DATA = BASE / "data"
@@ -51,9 +52,13 @@ def init() -> None:
                    meta TEXT,
                    attempts INTEGER NOT NULL DEFAULT 0,
                    error TEXT,
-                   result TEXT
+                   result TEXT,
+                   not_before REAL DEFAULT 0
                )"""
         )
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "not_before" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN not_before REAL DEFAULT 0")
 
 
 init()
@@ -105,7 +110,7 @@ async def upload(
         raise HTTPException(status_code=413, detail="payload too large")
 
     form = await request.form()
-    files = [(k, v) for k, v in form.multi_items() if isinstance(v, UploadFile)]
+    files = [(k, v) for k, v in form.multi_items() if isinstance(v, StarletteUploadFile)]
     if audio is None:
         audio = next((v for k, v in files if k == "audio"), None)
 

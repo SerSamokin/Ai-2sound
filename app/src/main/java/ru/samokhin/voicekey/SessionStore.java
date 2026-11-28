@@ -28,6 +28,7 @@ public final class SessionStore {
     private static final String PREFS = "sessions";
     private static final String KEY_ACTIVE = "active_session";
     private static final String KEY_STARTED = "active_started";
+    private static final String KEY_IDEMP = "active_idempotency";
 
     private SessionStore() {
     }
@@ -39,6 +40,7 @@ public final class SessionStore {
                 .edit()
                 .putString(KEY_ACTIVE, name)
                 .putLong(KEY_STARTED, System.currentTimeMillis())
+                .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
                 .apply();
         return folder(name);
     }
@@ -52,6 +54,7 @@ public final class SessionStore {
             p.edit()
                     .putString(KEY_ACTIVE, name)
                     .putLong(KEY_STARTED, System.currentTimeMillis())
+                    .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
                     .apply();
         }
         return folder(name);
@@ -73,7 +76,7 @@ public final class SessionStore {
         if (name != null && !name.isEmpty()) {
             writeMeta(ctx, name, started, System.currentTimeMillis());
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).apply();
+        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).apply();
     }
 
     /** Отменить сессию: удалить её файлы и снять отметку «активная». */
@@ -90,7 +93,7 @@ public final class SessionStore {
             } catch (Exception ignored) {
             }
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).apply();
+        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).apply();
     }
 
     /** Обновить meta.json, если сессия ещё открыта (после фото или рисунка). */
@@ -100,6 +103,72 @@ public final class SessionStore {
         if (name != null && !name.isEmpty()) {
             writeMeta(ctx, name, p.getLong(KEY_STARTED, 0L), 0L);
         }
+    }
+
+    /** Имена всех сессий в Download/hermes-inbox (по папкам). */
+    public static List<String> sessions(Context ctx) {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads.RELATIVE_PATH},
+                MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
+                new String[]{ROOT + "/session_%"},
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String rel = c.getString(0);
+                    if (rel == null) {
+                        continue;
+                    }
+                    for (String part : rel.split("/")) {
+                        if (part.startsWith("session_")) {
+                            names.add(part);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        List<String> out = new ArrayList<>(names);
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    /** Файлы сессии с доступными URI: имя, uri, размер. */
+    public static List<Object[]> fileEntries(Context ctx, String name) {
+        List<Object[]> out = new ArrayList<>();
+        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE},
+                MediaStore.Downloads.RELATIVE_PATH + "=?",
+                new String[]{folder(name)},
+                MediaStore.Downloads.DISPLAY_NAME + " ASC")) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String display = c.getString(1);
+                    long size = c.getLong(2);
+                    Uri uri = android.content.ContentUris.withAppendedId(base, id);
+                    out.add(new Object[]{display, uri, size});
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** Удалить папку сессии целиком (после успешной отправки на VPS). */
+    public static void deleteSession(Context ctx, String name) {
+        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        try {
+            ctx.getContentResolver().delete(base,
+                    MediaStore.Downloads.RELATIVE_PATH + "=?",
+                    new String[]{folder(name)});
+        } catch (Exception ignored) {
+        }
+        UploadConfig.clearStatus(ctx, name);
     }
 
     /** Файлы сессии: имя и размер. */
@@ -132,8 +201,12 @@ public final class SessionStore {
             }
             meta.put("app", "Ai-2sound " + version(ctx));
             meta.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+            meta.put("idempotency_key", idempotencyKey(ctx));
             JSONArray arr = new JSONArray();
             for (String[] f : files(ctx, name)) {
+                if ("meta.json".equals(f[0])) {
+                    continue; // сам файл метаданных в список не включаем
+                }
                 JSONObject item = new JSONObject();
                 item.put("name", f[0]);
                 item.put("bytes", Long.parseLong(f[1]));
@@ -145,9 +218,20 @@ public final class SessionStore {
         }
     }
 
+    /** Idempotency-Key сессии: один и тот же при всех повторах отправки на VPS. */
+    public static synchronized String idempotencyKey(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String key = p.getString(KEY_IDEMP, null);
+        if (key == null || key.isEmpty()) {
+            key = java.util.UUID.randomUUID().toString();
+            p.edit().putString(KEY_IDEMP, key).apply();
+        }
+        return key;
+    }
+
     /** Записать файл в папку сессии, заменив прежнюю версию с тем же именем. */
     public static void writeFile(Context ctx, String name, String fileName, String mime, byte[] data) {
-        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         try (Cursor c = ctx.getContentResolver().query(
                 base, new String[]{MediaStore.Downloads._ID},
                 MediaStore.Downloads.RELATIVE_PATH + "=? AND " + MediaStore.Downloads.DISPLAY_NAME + "=?",

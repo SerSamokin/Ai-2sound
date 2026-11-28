@@ -65,7 +65,11 @@ def log(msg: str) -> None:
 def pick() -> sqlite3.Row | None:
     with db() as conn:
         row = conn.execute(
-            "SELECT * FROM sessions WHERE status IN ('queued','retry') ORDER BY received_at LIMIT 1"
+            """SELECT * FROM sessions
+               WHERE status IN ('queued','retry')
+                 AND COALESCE(not_before, 0) <= ?
+               ORDER BY received_at LIMIT 1""",
+            (time.time(),),
         ).fetchone()
         if row is not None:
             conn.execute("UPDATE sessions SET status = 'processing', attempts = attempts + 1 WHERE id = ?", (row["id"],))
@@ -80,6 +84,44 @@ def save(session_id: str, status: str, result: str | None = None, error: str | N
         )
 
 
+def schedule_retry(session_id: str, attempts: int, error: str) -> None:
+    """Откладываем повтор, не блокируя остальные сессии."""
+    delay = min(60 * attempts, 600)
+    with db() as conn:
+        conn.execute(
+            "UPDATE sessions SET status = 'retry', error = ?, not_before = ? WHERE id = ?",
+            (error, time.time() + delay, session_id),
+        )
+
+
+def load_audio(path: pathlib.Path):
+    """Декодирование m4a/aac в моно 16 кГц без PyAV-зависимых аргументов faster-whisper."""
+    import av
+    import numpy as np
+
+    try:
+        container = av.open(str(path), metadata_errors="ignore")
+    except TypeError:
+        container = av.open(str(path))
+    stream = next((s for s in container.streams if s.type == "audio"), None)
+    if stream is None:
+        raise RuntimeError("в файле нет аудиодорожки")
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    try:
+        for frame in container.decode(stream):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray())
+        for out in resampler.resample(None):
+            chunks.append(out.to_ndarray())
+    finally:
+        container.close()
+    if not chunks:
+        raise RuntimeError("не удалось декодировать аудио")
+    data = np.concatenate([c.reshape(-1) for c in chunks]).astype(np.float32) / 32768.0
+    return data
+
+
 def transcribe(folder: pathlib.Path) -> str:
     from faster_whisper import WhisperModel
 
@@ -87,7 +129,8 @@ def transcribe(folder: pathlib.Path) -> str:
     if not audio:
         raise RuntimeError("нет аудиофайла")
     model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=WHISPER_CPU)
-    segments, info = model.transcribe(str(audio[0]), language="ru", vad_filter=True, beam_size=5)
+    pcm = load_audio(audio[0])
+    segments, info = model.transcribe(pcm, language="ru", vad_filter=True, beam_size=5)
     parts = []
     for seg in segments:
         parts.append(f"[{int(seg.start // 60):02d}:{int(seg.start % 60):02d}] {seg.text.strip()}")
@@ -226,7 +269,15 @@ def handle(row: sqlite3.Row) -> None:
     log(f"{session_id}: готово")
 
 
+def ensure_schema() -> None:
+    with db() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "not_before" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN not_before REAL DEFAULT 0")
+
+
 def main() -> int:
+    ensure_schema()
     log(f"воркер запущен: модель {WHISPER_MODEL}, хранить аудио {KEEP_DAYS} дн.")
     last_cleanup = 0.0
     while True:
@@ -242,10 +293,12 @@ def main() -> int:
                 handle(row)
             except Exception as exc:  # noqa: BLE001
                 attempts = row["attempts"] + 1
-                status = "failed" if attempts >= 5 else "retry"
-                save(row["id"], status, error=f"{type(exc).__name__}: {exc}"[:1000])
+                message = f"{type(exc).__name__}: {exc}"[:1000]
+                if attempts >= 5:
+                    save(row["id"], "failed", error=message)
+                else:
+                    schedule_retry(row["id"], attempts, message)
                 log(f"{row['id']}: ошибка ({attempts}): {exc}")
-                time.sleep(min(60 * attempts, 600))
         except Exception as exc:  # noqa: BLE001
             log(f"цикл: {type(exc).__name__}: {exc}")
             time.sleep(POLL_SEC)
