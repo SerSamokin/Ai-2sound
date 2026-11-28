@@ -28,6 +28,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PHOTO = 43;
 
     private Uri pendingPhoto;
+    private TextView status;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,6 +54,16 @@ public class MainActivity extends Activity {
                 + "Двойное нажатие «громкость вниз» — начать/остановить запись в любой момент, "
                 + "даже когда приложение закрыто.");
         root.addView(info);
+
+        status = new TextView(this);
+        status.setTextSize(14);
+        status.setPadding(0, 0, 0, dp(14));
+        root.addView(status);
+
+        try {
+            startForegroundService(new Intent(this, StandbyService.class));
+        } catch (Exception ignored) {
+        }
 
         Button rec = new Button(this);
         rec.setText("Запись голоса (вкл/выкл)");
@@ -98,7 +109,84 @@ public class MainActivity extends Activity {
         });
         root.addView(acc, wide());
 
+        Button autostart = new Button(this);
+        autostart.setText("3. Автозапуск (HyperOS)");
+        autostart.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent();
+                i.setComponent(new android.content.ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+                startActivity(i);
+            } catch (Exception e) {
+                toast("Откройте вручную: Настройки → Приложения → Ai-2sound → Автозапуск");
+            }
+        });
+        root.addView(autostart, wide());
+
+        Button battery = new Button(this);
+        battery.setText("4. Батарея: без ограничений");
+        battery.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+                toast("Выберите «Батарея» → «Без ограничений»");
+            } catch (Exception e) {
+                toast("Откройте настройки приложения вручную");
+            }
+        });
+        root.addView(battery, wide());
+
+        TextView tileHint = new TextView(this);
+        tileHint.setTextSize(13);
+        tileHint.setPadding(0, dp(12), 0, 0);
+        tileHint.setText("Плитка в шторке: опустите шторок дважды → «Изменить плитки» → перетащите «Запись Ai-2sound».");
+        root.addView(tileHint);
+
         setContentView(scroll);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateStatus();
+    }
+
+    private void updateStatus() {
+        if (status == null) {
+            return;
+        }
+        boolean acc = isAccessibilityEnabled();
+        android.content.SharedPreferences p = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE);
+        StringBuilder sb = new StringBuilder();
+        sb.append(acc ? "Перехват кнопки: ВКЛ" : "Перехват кнопки: ВЫКЛ — включите «2» ниже");
+        sb.append("\nДежурный сервис: ").append(StandbyService.running ? "работает" : "остановлен");
+        sb.append("\nНажатий Volume Down: ").append(fmt(p.getLong(KeyService.KEY_LAST_PRESS, 0)));
+        sb.append("\nЗапуск записи: ").append(fmt(p.getLong(KeyService.KEY_LAST_TRIGGER, 0)));
+        status.setText(sb.toString());
+    }
+
+    private boolean isAccessibilityEnabled() {
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null) {
+                return false;
+            }
+            String a = getPackageName() + "/" + KeyService.class.getName();
+            String b = getPackageName() + "/.KeyService";
+            return enabled.contains(a) || enabled.contains(b);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String fmt(long ms) {
+        if (ms <= 0) {
+            return "не было";
+        }
+        return new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(ms));
     }
 
     private LinearLayout.LayoutParams wide() {

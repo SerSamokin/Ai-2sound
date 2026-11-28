@@ -28,6 +28,7 @@ public class RecordService extends Service {
 
     public static final String ACTION_TOGGLE = "ru.samokhin.voicekey.TOGGLE";
     public static volatile boolean recording = false;
+    public static final int NOTIF_STANDBY = 78;
 
     private static final String CHANNEL = "voicekey";
     private static final int NOTIF_ID = 77;
@@ -182,5 +183,21 @@ public class RecordService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /** Тихие уведомления дежурного сервиса. */
+    public static Notification standbyNotification(android.content.Context ctx) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+        if (android.os.Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL, "Ai-2sound", NotificationManager.IMPORTANCE_MIN);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+        return new Notification.Builder(ctx, CHANNEL)
+                .setContentTitle("Ai-2sound готов к записи")
+                .setContentText("Двойное нажатие «громкость вниз» — запись")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .build();
     }
 }

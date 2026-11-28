@@ -80,10 +80,11 @@ jobs:
       - name: Опубликовать в Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3
-          name: Ai-2sound 0.3
+          tag_name: v0.4
+          name: Ai-2sound 0.4
           body: |
-            Панель фиксации: голос по двойному нажатию «громкость вниз»,
-            холст (5 цветов, ластик, сохранение PNG) и фото — всё в Download/hermes-inbox.
+            0.4: исправлен перехват двойного нажатия (повтор флагов, ACTION_DOWN,
+            repeatCount=0, окно 800 мс), дежурный foreground-сервис и автостарт после
+            перезагрузки, плитка в шторке, экран диагностики (статус службы, последние нажатия).
           files: out/ai2sound.apk
           fail_on_unmatched_files: true

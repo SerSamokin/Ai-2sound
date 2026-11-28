@@ -1,15 +1,26 @@
 package ru.samokhin.voicekey;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Toast;
 
-/** Ловит двойное нажатие кнопки «громкость вниз» и переключает запись. */
+/**
+ * Перехват двойного нажатия «громкость вниз».
+ *
+ * Флаг фильтрации клавиш ставится и в XML-конфиге, и здесь в onServiceConnected:
+ * на части прошивок XML-флаг теряется при переподключении службы.
+ */
 public class KeyService extends AccessibilityService {
 
-    private static final long DOUBLE_MS = 650;
+    public static final String PREFS = "voicekey";
+    public static final String KEY_LAST_PRESS = "last_press_ms";
+    public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
+
+    private static final long DOUBLE_MS = 800;
     private long lastDown = 0L;
 
     @Override
@@ -25,25 +36,42 @@ public class KeyService extends AccessibilityService {
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
-        Toast.makeText(this, "Голос по кнопке включён", Toast.LENGTH_SHORT).show();
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info != null) {
+                info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+                setServiceInfo(info);
+            }
+        } catch (Exception ignored) {
+        }
+        Toast.makeText(this, "Ai-2sound: перехват кнопки активен", Toast.LENGTH_SHORT).show();
     }
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_VOLUME_DOWN
+                || event.getAction() != KeyEvent.ACTION_DOWN
+                || event.getRepeatCount() != 0) {
             return super.onKeyEvent(event);
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            long now = System.currentTimeMillis();
-            if (now - lastDown < DOUBLE_MS) {
-                lastDown = 0L;
-                Intent i = new Intent(this, RecordService.class);
-                i.setAction(RecordService.ACTION_TOGGLE);
-                startForegroundService(i);
-                return true;
-            }
-            lastDown = now;
+
+        long now = System.currentTimeMillis();
+        prefs().edit().putLong(KEY_LAST_PRESS, now).apply();
+
+        if (lastDown != 0L && now - lastDown < DOUBLE_MS) {
+            lastDown = 0L;
+            prefs().edit().putLong(KEY_LAST_TRIGGER, now).apply();
+            Intent i = new Intent(this, RecordService.class);
+            i.setAction(RecordService.ACTION_TOGGLE);
+            startForegroundService(i);
+            return true; // поглощаем второе нажатие, чтобы не менялась громкость
         }
-        return super.onKeyEvent(event);
+
+        lastDown = now;
+        return false; // первое нажатие отдаём системе — громкость работает как обычно
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 }
