@@ -84,7 +84,7 @@ jobs:
           name: Ai-2sound 0.4
           body: |
             0.4: исправлен перехват двойного нажатия (повтор флагов, ACTION_DOWN,
-            repeatCount=0, окно 800 мс), дежурный foreground-сервис и автостарт после
+            repeatCount=0, окно 700 мс), дежурный foreground-сервис и автостарт после
             перезагрузки, плитка в шторке, экран диагностики (статус службы, последние нажатия).
           files: out/ai2sound.apk
           fail_on_unmatched_files: true

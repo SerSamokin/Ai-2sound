@@ -20,7 +20,7 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_PRESS = "last_press_ms";
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
-    private static final long DOUBLE_MS = 800;
+    private static final long DOUBLE_MS = 700;
     private long lastDown = 0L;
 
     @Override
