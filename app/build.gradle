@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ru.samokhin.voicekey'
+    compileSdk 34
+
+    def keystorePath = System.getenv('KEYSTORE_PATH')
+
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('KEYSTORE_PASS') ?: 'voicekey'
+                keyAlias System.getenv('KEY_ALIAS') ?: 'voicekey'
+                keyPassword System.getenv('KEYSTORE_PASS') ?: 'voicekey'
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId 'ru.samokhin.voicekey'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '0.1'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (keystorePath) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

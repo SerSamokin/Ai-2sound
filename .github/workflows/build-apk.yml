@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PATH: ${{ github.workspace }}/signing/keystore.p12
+      KEYSTORE_PASS: voicekey
+      KEY_ALIAS: voicekey
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Восстановить ключ подписи из кэша
+        uses: actions/cache@v4
+        with:
+          path: signing/keystore.p12
+          key: ai2sound-signing-key-v1
+
+      - name: Создать постоянный ключ, если его нет
+        run: |
+          mkdir -p signing
+          if [ ! -f signing/keystore.p12 ]; then
+            keytool -genkeypair -v -keystore signing/keystore.p12 -storetype PKCS12 \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10950 \
+              -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
+              -dname "CN=Ai2Sound, O=Sergey Samokhin, C=RU"
+          fi
+          ls -l signing/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Подготовить APK
+        run: |
+          SRC=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$SRC" | head -6
+          mkdir -p out
+          cp "$SRC" out/ai2sound.apk
+          sha256sum out/ai2sound.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai2sound-apk
+          path: out/ai2sound.apk
+          if-no-files-found: error
+
+      - name: Опубликовать в Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1
+          name: Ai-2sound 0.1
+          body: |
+            Запись голоса по двойному нажатию кнопки «громкость вниз».
+            Файлы сохраняются в Download/hermes-inbox.
+          files: out/ai2sound.apk
+          fail_on_unmatched_files: true
