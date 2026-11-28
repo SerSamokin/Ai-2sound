@@ -194,7 +194,7 @@ public class MainActivity extends Activity {
             return;
         }
         boolean acc = isAccessibilityEnabled();
-        boolean rec = RecordService.recording;
+        boolean isRec = RecordService.recording;
         android.content.SharedPreferences p = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE);
         StringBuilder sb = new StringBuilder();
         sb.append(acc ? "Перехват кнопки: ВКЛ" : "Перехват кнопки: ВЫКЛ — включите «2» ниже");
@@ -203,9 +203,9 @@ public class MainActivity extends Activity {
         sb.append("\nЗапуск записи: ").append(fmt(p.getLong(KeyService.KEY_LAST_TRIGGER, 0)));
         status.setText(sb.toString());
 
-        bigStatus.setText(rec ? "● ИДЁТ ЗАПИСЬ" : "○ ОЖИДАНИЕ");
-        bigStatus.setTextColor(rec ? 0xFFD32F2F : 0xFF37474F);
-        if (rec && RecordService.startedAt > 0) {
+        bigStatus.setText(isRec ? "● ИДЁТ ЗАПИСЬ" : "○ ОЖИДАНИЕ");
+        bigStatus.setTextColor(isRec ? 0xFFD32F2F : 0xFF37474F);
+        if (isRec && RecordService.startedAt > 0) {
             long s = (System.currentTimeMillis() - RecordService.startedAt) / 1000;
             timerText.setText(String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
                     + "   (стоп: «громкость вверх»)");
@@ -218,7 +218,7 @@ public class MainActivity extends Activity {
             folder = active == null ? "пока нет сессий" : SessionStore.folder(active);
         }
         pathText.setText("Папка: " + folder);
-        if (rec) {
+        if (isRec) {
             rec.setText("Остановить запись");
         } else {
             rec.setText("Начать запись");
