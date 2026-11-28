@@ -25,7 +25,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Холст: рисование пальцем, цвета, ластик, сохранение PNG в Download/hermes-inbox. */
+/** Холст: рисование пальцем, цвета, ластик, сохранение PNG в папку текущей сессии. */
 public class DrawActivity extends Activity {
 
     private static final int[] COLORS = {
@@ -102,7 +102,7 @@ public class DrawActivity extends Activity {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
             cv.put(MediaStore.Downloads.MIME_TYPE, "image/png");
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/hermes-inbox");
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, SessionStore.current(this));
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) {
                 toast("Не удалось создать файл");
@@ -113,7 +113,8 @@ public class DrawActivity extends Activity {
             if (os != null) {
                 os.close();
             }
-            toast("Сохранено: Download/hermes-inbox/" + name);
+            SessionStore.refreshMeta(this);
+            toast("Сохранено: " + SessionStore.folder(SessionStore.activeName(this)) + name);
         } catch (Exception e) {
             toast("Ошибка сохранения: " + e.getClass().getSimpleName());
         }

@@ -24,7 +24,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** Запись звука в Download/hermes-inbox как .m4a. */
+/** Запись звука в папку сессии Download/hermes-inbox/session_* как .m4a. */
 public class RecordService extends Service {
 
     public static final String ACTION_TOGGLE = "ru.samokhin.voicekey.TOGGLE";
@@ -66,7 +66,7 @@ public class RecordService extends Service {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, "voice_" + stamp + ".m4a");
             cv.put(MediaStore.Downloads.MIME_TYPE, "audio/mp4");
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/hermes-inbox");
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, SessionStore.begin(this));
             uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) {
                 throw new IllegalStateException("не удалось создать файл");
@@ -112,9 +112,11 @@ public class RecordService extends Service {
             toast("Слишком коротко — запись отменена");
             return;
         }
+        String session = SessionStore.activeName(this);
         cleanup(true);
+        SessionStore.end(this);
         vibrate(120);
-        toast("Запись сохранена в Download/hermes-inbox");
+        toast(session == null ? "Запись сохранена" : "Запись сохранена: " + session);
     }
 
     private void cleanup(boolean keep) {
@@ -141,6 +143,9 @@ public class RecordService extends Service {
                 getContentResolver().delete(uri, null, null);
             } catch (Exception ignored) {
             }
+        }
+        if (!keep) {
+            SessionStore.discard(this);
         }
         uri = null;
         stopForeground(STOP_FOREGROUND_REMOVE);

@@ -50,7 +50,8 @@ public class MainActivity extends Activity {
         TextView info = new TextView(this);
         info.setTextSize(15);
         info.setPadding(0, dp(8), 0, dp(16));
-        info.setText("Голос, рисунок и фото складываются в одну папку Download/hermes-inbox.\n\n"
+        info.setText("Голос, рисунок и фото складываются в одну папку встречи:\n"
+                + "Download/hermes-inbox/session_ГГГГММДД_ЧЧММСС\n\n"
                 + "Двойное нажатие «громкость вниз» — начать/остановить запись в любой момент, "
                 + "даже когда приложение закрыто.");
         root.addView(info);
@@ -218,7 +219,7 @@ public class MainActivity extends Activity {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Images.Media.DISPLAY_NAME, "photo_" + stamp + ".jpg");
             cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Download/hermes-inbox");
+            cv.put(MediaStore.Images.Media.RELATIVE_PATH, SessionStore.current(this));
             Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) {
                 toast("Не удалось создать файл для снимка");
@@ -241,7 +242,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (resultCode == RESULT_OK) {
-            toast("Снимок сохранён в Download/hermes-inbox");
+            SessionStore.refreshMeta(this);
+            toast("Снимок сохранён в папку текущей сессии");
         } else if (pendingPhoto != null) {
             try {
                 getContentResolver().delete(pendingPhoto, null, null);
