@@ -51,9 +51,13 @@ jobs:
 
       - name: Выложить лог сборки при ошибке
         if: failure()
-        run: |
-          tail -120 build.log
-          curl -s -F 'file=@build.log' -F 'expires=1' https://0x0.st | tee log_url.txt || true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-log-${{ github.run_number }}
+          name: Лог сборки ${{ github.run_number }}
+          body: Лог упавшей сборки (диагностика).
+          files: build.log
+          fail_on_unmatched_files: false
 
       - name: Подготовить APK
         run: |
@@ -74,11 +78,10 @@ jobs:
       - name: Опубликовать в Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2
-          name: Ai-2sound 0.2
+          tag_name: v0.3
+          name: Ai-2sound 0.3
           body: |
-            Запись голоса по двойному нажатию кнопки «громкость вниз»
-            плюс холст для рисования: 5 цветов, ластик, очистка, сохранение PNG
-            в Download/hermes-inbox.
+            Панель фиксации: голос по двойному нажатию «громкость вниз»,
+            холст (5 цветов, ластик, сохранение PNG) и фото — всё в Download/hermes-inbox.
           files: out/ai2sound.apk
           fail_on_unmatched_files: true
