@@ -31,8 +31,37 @@ public class RecordService extends Service {
     public static final String ACTION_TOGGLE = "ru.samokhin.voicekey.TOGGLE";
     public static final String ACTION_STOP = "ru.samokhin.voicekey.STOP";
     public static volatile boolean recording = false;
-    /** Время старта текущей записи (0 — записи нет) и путь последнего файла. */
+    /** Время старта текущей записи (0 — не пишем) для таймера плавающей панели. */
     public static volatile long startedAt = 0L;
+
+    /** Панель в KeyService подписывается, чтобы появляться и исчезать вместе с записью. */
+    public interface Listener {
+        void onRecordingChanged(boolean recording);
+    }
+
+    private static volatile Listener listener;
+
+    public static void setListener(Listener l) {
+        listener = l;
+    }
+
+    public static void clearListener(Listener l) {
+        if (listener == l) {
+            listener = null;
+        }
+    }
+
+    private static void notifyState(boolean rec) {
+        Listener l = listener;
+        if (l != null) {
+            try {
+                l.onRecordingChanged(rec);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Время старта текущей записи (0 — записи нет) и путь последнего файла. */
     public static volatile String lastFolder = null;
     public static volatile String lastFile = null;
     public static final int NOTIF_STANDBY = 78;
@@ -110,6 +139,8 @@ public class RecordService extends Service {
 
             recording = true;
             acquireWakeLock();
+            wakeScreen();
+            notifyState(true);
             handler.postDelayed(autoStop, MAX_MS);
             refreshTile();
             vibrate(70);
@@ -148,6 +179,7 @@ public class RecordService extends Service {
     private void cleanup(boolean keep) {
         recording = false;
         startedAt = 0L;
+        notifyState(false);
         refreshTile();
         releaseWakeLock();
         handler.removeCallbacks(autoStop);
@@ -206,6 +238,24 @@ public class RecordService extends Service {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Ai2Sound:record");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire(MAX_MS + 60_000L);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Если экран погашен — коротко будим его, чтобы панель была видна сразу. */
+    private void wakeScreen() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null || pm.isInteractive()) {
+                return;
+            }
+            PowerManager.WakeLock screen = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                            | PowerManager.ON_AFTER_RELEASE,
+                    "Ai2Sound:screen");
+            screen.setReferenceCounted(false);
+            screen.acquire(5000L);
         } catch (Exception ignored) {
         }
     }

@@ -4,15 +4,27 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Перехват двойного нажатия «громкость вниз».
+ * Перехват двойного нажатия «громкость вниз» и плавающая панель записи.
  *
- * Флаг фильтрации клавиш ставится и в XML-конфиге, и здесь в onServiceConnected:
- * на части прошивок XML-флаг теряется при переподключении службы.
+ * Панель рисуется поверх любых приложений и экрана блокировки через
+ * TYPE_ACCESSIBILITY_OVERLAY: отдельное разрешение SYSTEM_ALERT_WINDOW не нужно.
  */
 public class KeyService extends AccessibilityService {
 
@@ -21,7 +33,32 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
     private static final long DOUBLE_MS = 700;
+
     private long lastDown = 0L;
+
+    private WindowManager wm;
+    private View panel;
+    private TextView timerView;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            updateTimer();
+            ui.postDelayed(this, 1000L);
+        }
+    };
+
+    private final RecordService.Listener recListener = new RecordService.Listener() {
+        @Override
+        public void onRecordingChanged(boolean recording) {
+            if (recording) {
+                showPanel();
+            } else {
+                hidePanel();
+            }
+        }
+    };
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -44,7 +81,25 @@ public class KeyService extends AccessibilityService {
             }
         } catch (Exception ignored) {
         }
+        RecordService.setListener(recListener);
+        if (RecordService.recording) {
+            showPanel(); // служба переподключилась во время записи
+        }
         Toast.makeText(this, "Ai-2sound: перехват кнопки активен", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        RecordService.clearListener(recListener);
+        hidePanel();
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        RecordService.clearListener(recListener);
+        hidePanel();
+        super.onDestroy();
     }
 
     @Override
@@ -57,12 +112,7 @@ public class KeyService extends AccessibilityService {
                 return false; // запись не идёт — кнопка работает штатно
             }
             prefs().edit().putLong(KEY_LAST_TRIGGER, System.currentTimeMillis()).apply();
-            Intent stop = new Intent(this, RecordService.class);
-            stop.setAction(RecordService.ACTION_STOP);
-            try {
-                startService(stop);
-            } catch (Exception ignored) {
-            }
+            stopRecording();
             return true; // поглощаем нажатие, громкость не меняется
         }
 
@@ -86,6 +136,164 @@ public class KeyService extends AccessibilityService {
 
         lastDown = now;
         return false; // первое нажатие отдаём системе — громкость работает как обычно
+    }
+
+    /** Компактная плашка: таймер и кнопки «Холст», «Фото», «Стоп», «×». */
+    private void showPanel() {
+        if (panel != null) {
+            updateTimer();
+            return;
+        }
+        try {
+            wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (wm == null) {
+                return;
+            }
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.HORIZONTAL);
+            box.setGravity(Gravity.CENTER_VERTICAL);
+            box.setPadding(dp(10), dp(4), dp(10), dp(4));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xE6212121);
+            bg.setCornerRadius(dp(20));
+            bg.setStroke(dp(1), 0x66FFFFFF);
+            box.setBackground(bg);
+
+            timerView = new TextView(this);
+            timerView.setTextColor(Color.WHITE);
+            timerView.setTextSize(14);
+            timerView.setTypeface(Typeface.MONOSPACE);
+            timerView.setText("● 00:00");
+            box.addView(timerView);
+
+            box.addView(chip("Холст", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openDraw();
+                }
+            }));
+            box.addView(chip("Фото", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openPhoto();
+                }
+            }));
+            box.addView(chip("Стоп", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    stopRecording();
+                }
+            }));
+            box.addView(chip("×", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    hidePanel(); // запись продолжается
+                }
+            }));
+
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.y = dp(48);
+
+            wm.addView(box, lp);
+            panel = box;
+            updateTimer();
+            ui.postDelayed(ticker, 1000L);
+        } catch (Exception e) {
+            panel = null;
+            timerView = null;
+            try {
+                Toast.makeText(this, "Панель недоступна: " + e.getClass().getSimpleName(),
+                        Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void hidePanel() {
+        ui.removeCallbacks(ticker);
+        if (panel != null && wm != null) {
+            try {
+                wm.removeView(panel);
+            } catch (Exception ignored) {
+            }
+        }
+        panel = null;
+        timerView = null;
+    }
+
+    private void updateTimer() {
+        TextView t = timerView;
+        if (t == null) {
+            return;
+        }
+        long start = RecordService.startedAt;
+        if (start <= 0L) {
+            t.setText("● 00:00");
+            return;
+        }
+        long sec = (System.currentTimeMillis() - start) / 1000L;
+        t.setText(String.format(java.util.Locale.US, "● %02d:%02d", sec / 60, sec % 60));
+    }
+
+    private Button chip(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void openDraw() {
+        try {
+            Intent i = new Intent(this, DrawActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("Не удалось открыть холст: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void openPhoto() {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.putExtra(MainActivity.EXTRA_QUICK_PHOTO, true);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("Не удалось открыть камеру: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void stopRecording() {
+        try {
+            Intent stop = new Intent(this, RecordService.class);
+            stop.setAction(RecordService.ACTION_STOP);
+            startService(stop);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void toast(String text) {
+        try {
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int dp(int value) {
+        return (int) (getResources().getDisplayMetrics().density * value);
     }
 
     private SharedPreferences prefs() {

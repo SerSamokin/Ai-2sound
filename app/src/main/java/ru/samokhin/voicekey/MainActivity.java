@@ -27,6 +27,8 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMS = 42;
     private static final int REQ_PHOTO = 43;
     private static final String CAMERA_PREFS = "camera_pending";
+    /** Панель записи просит сразу открыть камеру. */
+    public static final String EXTRA_QUICK_PHOTO = "quick_photo";
 
     private Uri pendingPhoto;
     private Uri pendingCameraFile;
@@ -188,6 +190,14 @@ public class MainActivity extends Activity {
         upHint.setText("Сессии уходят на VPS по Wi-Fi и мобильной сети. После ответа сервера сессия удаляется с телефона.");
         root.addView(upHint);
 
+        TextView lockHint = new TextView(this);
+        lockHint.setTextSize(13);
+        lockHint.setPadding(0, dp(8), 0, dp(4));
+        lockHint.setText("HyperOS: чтобы «Холст» и «Фото» из плавающей панели открывались поверх блокировки, "
+                + "разрешите приложению «Отображать на экране блокировки» и «Всплывающие окна в фоне» "
+                + "в настройках разрешений.");
+        root.addView(lockHint);
+
         EditText urlField = new EditText(this);
         urlField.setHint("https://ai2sound.aptupass.com");
         urlField.setText(UploadConfig.url(this));
@@ -226,6 +236,21 @@ public class MainActivity extends Activity {
         root.addView(uploadStatus);
 
         setContentView(scroll);
+
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_QUICK_PHOTO, false)) {
+            getIntent().removeExtra(EXTRA_QUICK_PHOTO);
+            ui.postDelayed(this::launchCamera, 350);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_QUICK_PHOTO, false)) {
+            intent.removeExtra(EXTRA_QUICK_PHOTO);
+            ui.postDelayed(this::launchCamera, 350);
+        }
     }
 
     @Override
@@ -385,6 +410,16 @@ public class MainActivity extends Activity {
                     .putString("pending_uri", uri.toString())
                     .putString("pending_path", out.getAbsolutePath())
                     .apply();
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    android.app.KeyguardManager km =
+                            (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                    if (km != null && km.isKeyguardLocked()) {
+                        km.requestDismissKeyguard(this, null);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
             startActivityForResult(i, REQ_PHOTO);
         } catch (Exception e) {
             toast("Камера недоступна: " + e.getClass().getSimpleName()
