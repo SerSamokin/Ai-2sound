@@ -2,7 +2,6 @@ package ru.samokhin.voicekey;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -28,7 +27,21 @@ public class MainActivity extends Activity {
     private static final int REQ_PHOTO = 43;
 
     private Uri pendingPhoto;
+    private Uri pendingCameraFile;
+    private java.io.File pendingCameraPath;
     private TextView status;
+    private TextView bigStatus;
+    private TextView timerText;
+    private TextView pathText;
+    private Button rec;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            updateStatus();
+            ui.postDelayed(this, 1000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,18 +74,33 @@ public class MainActivity extends Activity {
         status.setPadding(0, 0, 0, dp(14));
         root.addView(status);
 
+        bigStatus = new TextView(this);
+        bigStatus.setTextSize(28);
+        bigStatus.setPadding(0, dp(6), 0, dp(2));
+        root.addView(bigStatus);
+
+        timerText = new TextView(this);
+        timerText.setTextSize(22);
+        root.addView(timerText);
+
+        pathText = new TextView(this);
+        pathText.setTextSize(13);
+        pathText.setPadding(0, dp(4), 0, dp(10));
+        root.addView(pathText);
+
         try {
             startForegroundService(new Intent(this, StandbyService.class));
         } catch (Exception ignored) {
         }
 
-        Button rec = new Button(this);
-        rec.setText("Запись голоса (вкл/выкл)");
-        rec.setTextSize(17);
+        rec = new Button(this);
+        rec.setText("Начать запись");
+        rec.setTextSize(18);
         rec.setOnClickListener(v -> {
             Intent i = new Intent(this, RecordService.class);
             i.setAction(RecordService.ACTION_TOGGLE);
             startForegroundService(i);
+            ui.postDelayed(this::updateStatus, 400);
         });
         root.addView(rec, wide());
 
@@ -152,13 +180,21 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateStatus();
+        ui.post(tick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(tick);
     }
 
     private void updateStatus() {
-        if (status == null) {
+        if (status == null || bigStatus == null) {
             return;
         }
         boolean acc = isAccessibilityEnabled();
+        boolean rec = RecordService.recording;
         android.content.SharedPreferences p = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE);
         StringBuilder sb = new StringBuilder();
         sb.append(acc ? "Перехват кнопки: ВКЛ" : "Перехват кнопки: ВЫКЛ — включите «2» ниже");
@@ -166,6 +202,27 @@ public class MainActivity extends Activity {
         sb.append("\nНажатий Volume Down: ").append(fmt(p.getLong(KeyService.KEY_LAST_PRESS, 0)));
         sb.append("\nЗапуск записи: ").append(fmt(p.getLong(KeyService.KEY_LAST_TRIGGER, 0)));
         status.setText(sb.toString());
+
+        bigStatus.setText(rec ? "● ИДЁТ ЗАПИСЬ" : "○ ОЖИДАНИЕ");
+        bigStatus.setTextColor(rec ? 0xFFD32F2F : 0xFF37474F);
+        if (rec && RecordService.startedAt > 0) {
+            long s = (System.currentTimeMillis() - RecordService.startedAt) / 1000;
+            timerText.setText(String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
+                    + "   (стоп: «громкость вверх»)");
+        } else {
+            timerText.setText("Таймер: —");
+        }
+        String active = SessionStore.activeName(this);
+        String folder = RecordService.lastFolder;
+        if (folder == null) {
+            folder = active == null ? "пока нет сессий" : SessionStore.folder(active);
+        }
+        pathText.setText("Папка: " + folder);
+        if (rec) {
+            rec.setText("Остановить запись");
+        } else {
+            rec.setText("Начать запись");
+        }
     }
 
     private boolean isAccessibilityEnabled() {
@@ -215,23 +272,47 @@ public class MainActivity extends Activity {
 
     private void launchCamera() {
         try {
-            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Images.Media.DISPLAY_NAME, "photo_" + stamp + ".jpg");
-            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            cv.put(MediaStore.Images.Media.RELATIVE_PATH, SessionStore.current(this));
-            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
-            if (uri == null) {
-                toast("Не удалось создать файл для снимка");
+            java.io.File dir = new java.io.File(getExternalCacheDir(), "camera");
+            if (!dir.exists() && !dir.mkdirs()) {
+                toast("Нет доступа к кэшу приложения");
                 return;
             }
-            pendingPhoto = uri;
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            java.io.File out = new java.io.File(dir, "photo_" + stamp + ".jpg");
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                    this, getPackageName() + ".files", out);
             Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             i.putExtra(MediaStore.EXTRA_OUTPUT, uri);
-            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(i, 0);
+            if (ri == null || ri.activityInfo == null) {
+                toast("Камера не найдена на устройстве");
+                return;
+            }
+            grantUriPermission(ri.activityInfo.packageName, uri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            pendingCameraFile = uri;
+            pendingCameraPath = out;
+            pendingPhoto = null;
             startActivityForResult(i, REQ_PHOTO);
         } catch (Exception e) {
-            toast("Камера недоступна: " + e.getClass().getSimpleName());
+            toast("Камера недоступна: " + e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage()));
+        }
+    }
+
+    private byte[] readAll(Uri uri) throws Exception {
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            if (in == null) {
+                throw new IllegalStateException("пустой снимок");
+            }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
         }
     }
 
@@ -242,8 +323,25 @@ public class MainActivity extends Activity {
             return;
         }
         if (resultCode == RESULT_OK) {
-            SessionStore.refreshMeta(this);
-            toast("Снимок сохранён в папку текущей сессии");
+            try {
+                String name = SessionStore.activeName(this);
+                if (name == null) {
+                    SessionStore.current(this);
+                    name = SessionStore.activeName(this);
+                }
+                String fileName = pendingCameraPath != null
+                        ? pendingCameraPath.getName()
+                        : "photo_" + System.currentTimeMillis() + ".jpg";
+                byte[] bytes = readAll(pendingCameraFile);
+                SessionStore.writeFile(this, name, fileName, "image/jpeg", bytes);
+                SessionStore.refreshMeta(this);
+                toast("Снимок сохранён: " + SessionStore.folder(name));
+            } catch (Exception e) {
+                toast("Не смог сохранить снимок: " + e.getClass().getSimpleName());
+            }
+            if (pendingCameraPath != null) {
+                pendingCameraPath.delete();
+            }
         } else if (pendingPhoto != null) {
             try {
                 getContentResolver().delete(pendingPhoto, null, null);
@@ -252,6 +350,8 @@ public class MainActivity extends Activity {
             toast("Снимок отменён");
         }
         pendingPhoto = null;
+        pendingCameraFile = null;
+        pendingCameraPath = null;
     }
 
     private void toast(String s) {

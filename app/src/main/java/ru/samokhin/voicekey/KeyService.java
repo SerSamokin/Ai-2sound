@@ -49,6 +49,20 @@ public class KeyService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
+        // Одно нажатие «громкость вверх» во время записи — стоп.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0) {
+            if (!RecordService.recording) {
+                return false; // запись не идёт — кнопка работает штатно
+            }
+            prefs().edit().putLong(KEY_LAST_TRIGGER, System.currentTimeMillis()).apply();
+            Intent stop = new Intent(this, RecordService.class);
+            stop.setAction(RecordService.ACTION_TOGGLE);
+            startForegroundService(stop);
+            return true; // поглощаем нажатие, громкость не меняется
+        }
+
         if (event.getKeyCode() != KeyEvent.KEYCODE_VOLUME_DOWN
                 || event.getAction() != KeyEvent.ACTION_DOWN
                 || event.getRepeatCount() != 0) {

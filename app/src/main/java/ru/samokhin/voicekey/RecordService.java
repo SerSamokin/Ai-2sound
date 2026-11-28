@@ -3,6 +3,7 @@ package ru.samokhin.voicekey;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -29,10 +30,15 @@ public class RecordService extends Service {
 
     public static final String ACTION_TOGGLE = "ru.samokhin.voicekey.TOGGLE";
     public static volatile boolean recording = false;
+    /** Время старта текущей записи (0 — записи нет) и путь последнего файла. */
+    public static volatile long startedAt = 0L;
+    public static volatile String lastFolder = null;
+    public static volatile String lastFile = null;
     public static final int NOTIF_STANDBY = 78;
 
     private static final String CHANNEL = "voicekey";
     private static final int NOTIF_ID = 77;
+    private static final int NOTIF_SAVED = 79;
     private static final int MAX_MS = 15 * 60 * 1000;
 
     private MediaRecorder recorder;
@@ -61,12 +67,17 @@ public class RecordService extends Service {
         }
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         try {
-            startForeground(NOTIF_ID, notification("Идёт запись", "Двойное нажатие «громкость вниз» — остановить"));
+            String folder = SessionStore.begin(this);
+            String fileName = "voice_" + stamp + ".m4a";
+            startedAt = System.currentTimeMillis();
+            lastFolder = folder;
+            lastFile = fileName;
+            startForeground(NOTIF_ID, recordingNotification(folder, fileName));
 
             ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Downloads.DISPLAY_NAME, "voice_" + stamp + ".m4a");
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
             cv.put(MediaStore.Downloads.MIME_TYPE, "audio/mp4");
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, SessionStore.begin(this));
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, folder);
             uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) {
                 throw new IllegalStateException("не удалось создать файл");
@@ -112,15 +123,20 @@ public class RecordService extends Service {
             toast("Слишком коротко — запись отменена");
             return;
         }
-        String session = SessionStore.activeName(this);
+        long began = startedAt;
+        long ms = began > 0 ? System.currentTimeMillis() - began : 0L;
+        String savedFolder = lastFolder;
+        String savedFile = lastFile;
         cleanup(true);
         SessionStore.end(this);
-        vibrate(120);
-        toast(session == null ? "Запись сохранена" : "Запись сохранена: " + session);
+        vibratePattern(0, 60, 90, 60);
+        savedNotification(savedFolder, savedFile, ms);
+        toast("Запись сохранена" + (savedFolder == null ? "" : ": " + savedFolder));
     }
 
     private void cleanup(boolean keep) {
         recording = false;
+        startedAt = 0L;
         releaseWakeLock();
         handler.removeCallbacks(autoStop);
         try {
@@ -176,13 +192,67 @@ public class RecordService extends Service {
         wakeLock = null;
     }
 
-    private Notification notification(String title, String text) {
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
+    private void ensureChannel(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26 && nm != null && nm.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Запись голоса", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
+    }
+
+    /** Живое уведомление: хронометр, путь сохранения и кнопка «Стоп». */
+    private Notification recordingNotification(String folder, String file) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        ensureChannel(nm);
+        Intent stop = new Intent(this, RecordService.class);
+        stop.setAction(ACTION_TOGGLE);
+        PendingIntent pi = PendingIntent.getService(this, 1, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String where = (folder == null ? "" : folder) + (file == null ? "" : file);
+        return new Notification.Builder(this, CHANNEL)
+                .setContentTitle("Идёт запись")
+                .setContentText(where)
+                .setStyle(new Notification.BigTextStyle().bigText(
+                        "Файл: " + where + "\nСтоп: кнопка ниже, «громкость вверх» или двойное «громкость вниз»"))
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setOngoing(true)
+                .setWhen(startedAt)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .addAction(android.R.drawable.ic_media_pause, "Стоп", pi)
+                .build();
+    }
+
+    /** Уведомление после остановки: длительность, файл, папка. */
+    private void savedNotification(String folder, String file, long ms) {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            ensureChannel(nm);
+            if (nm == null) {
+                return;
+            }
+            String where = (folder == null ? "" : folder) + (file == null ? "" : file);
+            Notification n = new Notification.Builder(this, CHANNEL)
+                    .setContentTitle("Запись сохранена")
+                    .setContentText(duration(ms) + " · " + where)
+                    .setStyle(new Notification.BigTextStyle().bigText(duration(ms) + "\n" + where))
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setOngoing(false)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(NOTIF_SAVED, n);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String duration(long ms) {
+        long total = Math.max(0, ms) / 1000;
+        return String.format(Locale.US, "%02d:%02d", total / 60, total % 60);
+    }
+
+    private Notification notification(String title, String text) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        ensureChannel(nm);
         return new Notification.Builder(this, CHANNEL)
                 .setContentTitle(title)
                 .setContentText(text)
@@ -192,6 +262,10 @@ public class RecordService extends Service {
     }
 
     private void vibrate(int ms) {
+        vibratePattern(0, ms);
+    }
+
+    private void vibratePattern(long... timings) {
         try {
             Vibrator v;
             if (Build.VERSION.SDK_INT >= 31) {
@@ -201,7 +275,7 @@ public class RecordService extends Service {
                 v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             }
             if (v != null) {
-                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+                v.vibrate(VibrationEffect.createWaveform(timings, -1));
             }
         } catch (Exception ignored) {
         }
