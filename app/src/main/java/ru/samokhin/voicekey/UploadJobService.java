@@ -119,6 +119,17 @@ public class UploadJobService extends JobService {
             if (!hasMeta) {
                 continue; // сессия не закрыта: отправлять частичный m4a нельзя
             }
+            boolean hasAudio = false;
+            for (Object[] e : entries) {
+                String n = ((String) e[0]).toLowerCase();
+                if (n.endsWith(".m4a") || n.endsWith(".mp4") || n.endsWith(".wav")) {
+                    hasAudio = true;
+                    break;
+                }
+            }
+            if (!hasAudio) {
+                continue; // фото/холст без аудио сервер отклонит (422) — не отправляем
+            }
             int code;
             try {
                 code = send(ctx, session, entries);
