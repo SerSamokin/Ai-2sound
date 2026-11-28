@@ -80,9 +80,11 @@ jobs:
       - name: Опубликовать в Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.8
-          name: Ai-2sound 0.8
+          tag_name: v0.8.1
+          name: Ai-2sound 0.8.1
           body: |
+            0.8.1: «Фото» из плавающей панели открывается поверх экрана блокировки
+            (MainActivity: showWhenLocked/turnScreenOn, как в холсте) — P1 из ревью.
             0.8: плавающая панель записи поверх любых приложений и блокировки.
             - Панель через TYPE_ACCESSIBILITY_OVERLAY из KeyService: живой таймер,
               кнопки «Холст», «Фото», «Стоп» и «×» (скрыть без остановки записи).
