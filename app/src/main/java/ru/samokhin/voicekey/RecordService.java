@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -37,6 +38,7 @@ public class RecordService extends Service {
     private MediaRecorder recorder;
     private ParcelFileDescriptor pfd;
     private Uri uri;
+    private PowerManager.WakeLock wakeLock;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable autoStop = this::stopRecording;
 
@@ -78,13 +80,15 @@ public class RecordService extends Service {
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioChannels(1);
             recorder.setAudioSamplingRate(44100);
-            recorder.setAudioEncodingBitRate(96000);
+            recorder.setAudioEncodingBitRate(48000);
             recorder.setOutputFile(pfd.getFileDescriptor());
             recorder.prepare();
             recorder.start();
 
             recording = true;
+            acquireWakeLock();
             handler.postDelayed(autoStop, MAX_MS);
             vibrate(70);
             toast("Запись началась");
@@ -115,6 +119,7 @@ public class RecordService extends Service {
 
     private void cleanup(boolean keep) {
         recording = false;
+        releaseWakeLock();
         handler.removeCallbacks(autoStop);
         try {
             if (recorder != null) {
@@ -140,6 +145,30 @@ public class RecordService extends Service {
         uri = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
+    }
+
+    /** WakeLock только на время записи: экран может быть погашен, запись не должна рваться. */
+    private void acquireWakeLock() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) {
+                return;
+            }
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Ai2Sound:record");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire(MAX_MS + 60_000L);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+        wakeLock = null;
     }
 
     private Notification notification(String title, String text) {
