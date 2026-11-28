@@ -68,6 +68,11 @@ public class MainActivity extends Activity {
         });
         root.addView(acc);
 
+        Button draw = new Button(this);
+        draw.setText("Рисовать");
+        draw.setOnClickListener(v -> startActivity(new Intent(this, DrawActivity.class)));
+        root.addView(draw);
+
         Button test = new Button(this);
         test.setText("3. Проверить запись (вкл/выкл)");
         test.setOnClickListener(v -> {
