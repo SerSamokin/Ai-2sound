@@ -30,7 +30,7 @@ TOKEN = os.environ.get("AI2SOUND_TOKEN", "").strip()
 MAX_BYTES = int(os.environ.get("AI2SOUND_MAX_BYTES", str(100 * 1024 * 1024)))
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
-app = FastAPI(title="Ai-2sound receiver", version="0.5")
+app = FastAPI(title="Ai-2sound receiver", version="0.6")
 
 
 def db() -> sqlite3.Connection:

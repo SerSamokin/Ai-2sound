@@ -91,7 +91,12 @@ public class UploadJobService extends JobService {
             return false;
         }
         boolean retry = false;
+        String active = SessionStore.activeName(ctx);
+        boolean recordingNow = RecordService.recording;
         for (String session : SessionStore.sessions(ctx)) {
+            if (recordingNow && session.equals(active)) {
+                continue; // сессия ещё пишется: meta.json появится после «Стоп»
+            }
             String status = UploadConfig.status(ctx, session);
             if (status != null && status.startsWith("sent:")) {
                 SessionStore.deleteSession(ctx, session);
@@ -103,6 +108,16 @@ public class UploadJobService extends JobService {
             List<Object[]> entries = SessionStore.fileEntries(ctx, session);
             if (entries.isEmpty()) {
                 continue;
+            }
+            boolean hasMeta = false;
+            for (Object[] e : entries) {
+                if ("meta.json".equals(e[0])) {
+                    hasMeta = true;
+                    break;
+                }
+            }
+            if (!hasMeta) {
+                continue; // сессия не закрыта: отправлять частичный m4a нельзя
             }
             int code;
             try {
@@ -158,6 +173,9 @@ public class UploadJobService extends JobService {
             writeText(out, "\r\n");
             for (Object[] e : entries) {
                 String name = (String) e[0];
+                if ("meta.json".equals(name)) {
+                    continue; // уже ушёл form-полем meta
+                }
                 Uri uri = (Uri) e[1];
                 String field = fieldFor(name);
                 String mime = mimeFor(name);

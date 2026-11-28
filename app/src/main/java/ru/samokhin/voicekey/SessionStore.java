@@ -29,6 +29,9 @@ public final class SessionStore {
     private static final String KEY_ACTIVE = "active_session";
     private static final String KEY_STARTED = "active_started";
     private static final String KEY_IDEMP = "active_idempotency";
+    private static final String KEY_STOPPED = "stopped_at";
+    /** Сколько после «Стоп» фото и холст ещё попадают в ту же встречу. */
+    private static final long GRACE_MS = 10 * 60 * 1000L;
 
     private SessionStore() {
     }
@@ -41,6 +44,7 @@ public final class SessionStore {
                 .putString(KEY_ACTIVE, name)
                 .putLong(KEY_STARTED, System.currentTimeMillis())
                 .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
+                .remove(KEY_STOPPED)
                 .apply();
         return folder(name);
     }
@@ -49,12 +53,21 @@ public final class SessionStore {
     public static synchronized String current(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String name = p.getString(KEY_ACTIVE, null);
+        long stopped = p.getLong(KEY_STOPPED, 0L);
+        if (name != null && !name.isEmpty() && stopped > 0
+                && System.currentTimeMillis() - stopped > GRACE_MS) {
+            // grace-период истёк: встреча закрыта окончательно
+            p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
+            name = null;
+            stopped = 0L;
+        }
         if (name == null || name.isEmpty()) {
             name = "session_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
             p.edit()
                     .putString(KEY_ACTIVE, name)
                     .putLong(KEY_STARTED, System.currentTimeMillis())
                     .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
+                    .remove(KEY_STOPPED)
                     .apply();
         }
         return folder(name);
@@ -68,15 +81,19 @@ public final class SessionStore {
         return ROOT + "/" + name + "/";
     }
 
-    /** Закрыть сессию: записать meta.json и снять отметку «активная». */
+    /** Закрыть сессию: записать meta.json и оставить grace-период для фото/холста. */
     public static synchronized void end(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String name = p.getString(KEY_ACTIVE, null);
         long started = p.getLong(KEY_STARTED, 0L);
         if (name != null && !name.isEmpty()) {
-            writeMeta(ctx, name, started, System.currentTimeMillis());
+            long closed = System.currentTimeMillis();
+            writeMeta(ctx, name, started, closed);
+            // KEY_ACTIVE и KEY_IDEMP живут ещё GRACE_MS: фото после «Стоп» — та же встреча
+            p.edit().putLong(KEY_STOPPED, closed).apply();
+            return;
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).apply();
+        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
     }
 
     /** Отменить сессию: удалить её файлы и снять отметку «активная». */
@@ -93,7 +110,7 @@ public final class SessionStore {
             } catch (Exception ignored) {
             }
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).apply();
+        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
     }
 
     /** Обновить meta.json, если сессия ещё открыта (после фото или рисунка). */
@@ -101,7 +118,7 @@ public final class SessionStore {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String name = p.getString(KEY_ACTIVE, null);
         if (name != null && !name.isEmpty()) {
-            writeMeta(ctx, name, p.getLong(KEY_STARTED, 0L), 0L);
+            writeMeta(ctx, name, p.getLong(KEY_STARTED, 0L), p.getLong(KEY_STOPPED, 0L));
         }
     }
 

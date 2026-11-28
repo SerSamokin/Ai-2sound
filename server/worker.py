@@ -125,6 +125,13 @@ def load_audio(path: pathlib.Path):
 def transcribe(folder: pathlib.Path) -> str:
     from faster_whisper import WhisperModel
 
+    cached = folder / "transcript.txt"
+    if cached.exists():
+        text = cached.read_text("utf-8").strip()
+        if text:
+            log("расшифровка уже есть — беру transcript.txt, whisper не запускаю")
+            return text
+
     audio = sorted(folder.glob("*.m4a")) + sorted(folder.glob("*.mp4")) + sorted(folder.glob("*.wav"))
     if not audio:
         raise RuntimeError("нет аудиофайла")
@@ -166,6 +173,11 @@ def analyze(text: str) -> dict:
     return json.loads(content)
 
 
+def ics_esc(value: str) -> str:
+    """RFC 5545: запятая, точка с запятой и обратный слэш в тексте экранируются."""
+    return (value or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", " ")
+
+
 def ics_for(session_id: str, result: dict) -> str:
     lines = [
         "BEGIN:VCALENDAR",
@@ -186,8 +198,8 @@ def ics_for(session_id: str, result: dict) -> str:
             f"UID:{session_id}-task{i}@ai2sound.aptupass.com",
             f"DTSTAMP:{stamp}",
             f"DTSTART;VALUE=DATE:{due.replace('-', '')}",
-            f"SUMMARY:{what}",
-            f"DESCRIPTION:{('Ответственный: ' + owner) if owner else ''}",
+            f"SUMMARY:{ics_esc(what)}",
+            f"DESCRIPTION:{ics_esc(('Ответственный: ' + owner) if owner else '')}",
             "BEGIN:VALARM",
             "TRIGGER:-PT60M",
             "ACTION:DISPLAY",
@@ -242,10 +254,38 @@ def notify(session_id: str, folder: pathlib.Path, result: dict) -> None:
         s.send_message(msg)
 
 
+def notify_failed(session_id: str, error: str) -> None:
+    """Сессия не разобрана после 5 попыток — короткое письмо, исходники остаются 7 дней."""
+    if not (SMTP_USER and SMTP_PASS and MAIL_TO):
+        return
+    text = (
+        f"Сессия {session_id} не разобрана после 5 попыток.\n\n"
+        f"Ошибка: {error}\n\n"
+        f"Исходники остаются на сервере ещё {KEEP_DAYS} дней: /srv/ai2sound/data/inbox/{session_id}\n"
+        "Можно повторить обработку вручную: sqlite3 queue.db "
+        "\"UPDATE sessions SET status='queued', attempts=0, not_before=0 WHERE id='%s';\"\n" % session_id
+    )
+    try:
+        msg = EmailMessage()
+        msg["From"] = SMTP_USER
+        msg["To"] = MAIL_TO
+        msg["Subject"] = f"Ai-2sound: сессия {session_id} не разобрана"
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain="yandex.ru")
+        msg.set_content(text)
+        with smtplib.SMTP_SSL(SMTP_HOST, 465, context=ssl.create_default_context(), timeout=90) as s:
+            s.login(SMTP_USER, SMTP_PASS)
+            s.send_message(msg)
+    except Exception as exc:  # noqa: BLE001
+        log(f"{session_id}: не удалось отправить письмо о провале: {exc}")
+
+
 def cleanup() -> None:
     cutoff = time.time() - KEEP_DAYS * 86400
     with db() as conn:
-        rows = conn.execute("SELECT id, folder FROM sessions WHERE status = 'done'").fetchall()
+        rows = conn.execute(
+            "SELECT id, folder FROM sessions WHERE status IN ('done','failed')"
+        ).fetchall()
     for row in rows:
         folder = pathlib.Path(row["folder"])
         if not folder.exists():
@@ -260,10 +300,22 @@ def handle(row: sqlite3.Row) -> None:
     folder = pathlib.Path(row["folder"])
     log(f"{session_id}: расшифровка")
     text = transcribe(folder)
-    log(f"{session_id}: разбор DeepSeek ({len(text)} символов)")
-    result = analyze(text)
-    (folder / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), "utf-8")
-    os.chmod(folder / "result.json", 0o600)
+
+    result_file = folder / "result.json"
+    result = None
+    if result_file.exists():
+        try:
+            result = json.loads(result_file.read_text("utf-8"))
+            log(f"{session_id}: разбор уже есть — DeepSeek не вызываю")
+        except Exception as exc:  # noqa: BLE001
+            log(f"{session_id}: result.json битый ({exc}), пересчитываю")
+
+    if result is None:
+        log(f"{session_id}: разбор DeepSeek ({len(text)} символов)")
+        result = analyze(text)
+        result_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), "utf-8")
+        os.chmod(result_file, 0o600)
+
     notify(session_id, folder, result)
     save(session_id, "done", json.dumps(result, ensure_ascii=False)[:100000])
     log(f"{session_id}: готово")
@@ -296,6 +348,7 @@ def main() -> int:
                 message = f"{type(exc).__name__}: {exc}"[:1000]
                 if attempts >= 5:
                     save(row["id"], "failed", error=message)
+                    notify_failed(row["id"], message)
                 else:
                     schedule_retry(row["id"], attempts, message)
                 log(f"{row['id']}: ошибка ({attempts}): {exc}")
