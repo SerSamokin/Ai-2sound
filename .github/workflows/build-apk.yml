@@ -47,7 +47,9 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build release APK
-        run: gradle assembleRelease --no-daemon 2>&1 | tee build.log
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
 
       - name: Закоммитить лог при ошибке
         if: failure()

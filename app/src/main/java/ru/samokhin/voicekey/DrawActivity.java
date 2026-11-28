@@ -2,6 +2,7 @@ package ru.samokhin.voicekey;
 
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -81,7 +82,7 @@ public class DrawActivity extends Activity {
         scroll.addView(bar);
         root.addView(scroll);
 
-        canvasView = new CanvasView();
+        canvasView = new CanvasView(this);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         canvasView.setLayoutParams(cp);
@@ -137,7 +138,8 @@ public class DrawActivity extends Activity {
         private int color = COLORS[0];
         private boolean eraser = false;
 
-        CanvasView() {
+        CanvasView(Context context) {
+            super(context);
             setBackgroundColor(Color.WHITE);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
