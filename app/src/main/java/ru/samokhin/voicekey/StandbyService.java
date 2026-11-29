@@ -113,7 +113,6 @@ public class StandbyService extends Service {
                     }
                 }
 
-                @Override
                 public void onSetVolume(int volume) {
                     // Громкость не трогаем: кнопка используется как пуск/стоп записи.
                 }
