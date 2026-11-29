@@ -147,7 +147,7 @@ public class RecordService extends Service {
             notifyState(true);
             handler.postDelayed(autoStop, MAX_MS);
             refreshTile();
-            vibrate(70);
+            vibrateStart();
             toast("Запись началась");
         } catch (Exception e) {
             cleanup(false);
@@ -165,7 +165,7 @@ public class RecordService extends Service {
         } catch (RuntimeException e) {
             // слишком короткая запись — файл удалим
             cleanup(false);
-            vibrate(70);
+            vibrateStart();
             toast("Слишком коротко — запись отменена");
             return;
         }
@@ -179,7 +179,8 @@ public class RecordService extends Service {
         if (savedRel != null) {
             TranscribeService.startOne(this, savedRel);
         }
-        vibratePattern(0, 60, 90, 60);
+        vibrateStop();
+        StandbyService.recheck(this);
         savedNotification(savedFolder, savedFile, ms, savedRel);
         toast("Запись сохранена" + (savedFolder == null ? "" : ": " + savedFolder));
     }
@@ -366,11 +367,18 @@ public class RecordService extends Service {
         }
     }
 
-    private void vibrate(int ms) {
-        vibratePattern(0, ms);
+    /** Старт записи: один длинный импульс максимальной амплитуды. */
+    private void vibrateStart() {
+        vibrateWave(new long[]{0, 250}, new int[]{0, 255});
     }
 
-    private void vibratePattern(long... timings) {
+    /** Остановка: два импульса по 150 мс с паузой 120 мс — слышно и в кармане. */
+    private void vibrateStop() {
+        vibrateWave(new long[]{0, 150, 120, 150}, new int[]{0, 255, 0, 255});
+    }
+
+    /** Вибрация с USAGE_ALARM: realme UI не приглушает её в беззвучном режиме. */
+    private void vibrateWave(long[] timings, int[] amplitudes) {
         try {
             Vibrator v;
             if (Build.VERSION.SDK_INT >= 31) {
@@ -379,10 +387,24 @@ public class RecordService extends Service {
             } else {
                 v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             }
-            if (v != null) {
-                v.vibrate(VibrationEffect.createWaveform(timings, -1));
+            if (v == null) {
+                return;
             }
-        } catch (Exception ignored) {
+            android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            VibrationEffect effect = VibrationEffect.createWaveform(timings, amplitudes, -1);
+            v.vibrate(effect, attrs);
+        } catch (Exception e) {
+            try {
+                // запасной путь без амплитуд и атрибутов
+                Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                if (v != null) {
+                    v.vibrate(VibrationEffect.createWaveform(timings, -1));
+                }
+            } catch (Exception ignored) {
+            }
         }
     }
 

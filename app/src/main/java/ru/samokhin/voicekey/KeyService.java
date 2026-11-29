@@ -32,6 +32,8 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_PRESS = "last_press_ms";
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
+    private static volatile KeyService instance;
+
     private WindowManager wm;
     private View panel;
     private TextView timerView;
@@ -77,6 +79,7 @@ public class KeyService extends AccessibilityService {
             }
         } catch (Exception ignored) {
         }
+        instance = this;
         RecordService.setListener(recListener);
         if (RecordService.recording) {
             showPanel(); // служба переподключилась во время записи
@@ -87,6 +90,9 @@ public class KeyService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         RecordService.clearListener(recListener);
+        if (instance == this) {
+            instance = null;
+        }
         hidePanel();
         return super.onUnbind(intent);
     }
@@ -94,6 +100,9 @@ public class KeyService extends AccessibilityService {
     @Override
     public void onDestroy() {
         RecordService.clearListener(recListener);
+        if (instance == this) {
+            instance = null;
+        }
         hidePanel();
         super.onDestroy();
     }
@@ -128,6 +137,22 @@ public class KeyService extends AccessibilityService {
             return true; // поглощаем второе нажатие, чтобы не менялась громкость
         }
         return false; // первое нажатие отдаём системе — громкость работает как обычно
+    }
+
+    /**
+     * Показать панель по просьбе дежурного сервиса: пользователь включил экран,
+     * а запись идёт (или ещё открыто окно докидывания фото после «Стоп»).
+     */
+    public static void showPanelNow() {
+        final KeyService s = instance;
+        if (s == null) {
+            return;
+        }
+        s.ui.post(() -> {
+            if (RecordService.recording || SessionStore.activeRel(s) != null) {
+                s.showPanel();
+            }
+        });
     }
 
     /** Компактная плашка: таймер и кнопки «Холст», «Фото», «Стоп», «×». */

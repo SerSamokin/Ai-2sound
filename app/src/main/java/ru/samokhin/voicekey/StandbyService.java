@@ -17,7 +17,7 @@ import android.os.PowerManager;
 import android.util.Log;
 
 /**
- * Дежурный режим «всегда готов» (v1.0.1-local).
+ * Дежурный режим «всегда готов» (v1.0.2-local).
  *
  * Пока экран включён, кнопку перехватывает KeyService (AccessibilityService).
  * При выключенном экране realme UI не доставляет события клавиш в службу
@@ -25,17 +25,23 @@ import android.util.Log;
  * система направляет громкость в неё, и двойное нажатие снова работает.
  *
  * Для удержания сессии в режиме сна:
- * - PARTIAL_WAKE_LOCK (телефон рабочий, расход батареи не критичен);
+ * - PARTIAL_WAKE_LOCK (только пока экран погашен);
  * - тихая дорожка AudioTrack (нулевой буфер) — без неё realme UI считает,
  *   что воспроизведения нет, и «засыпает» сессию.
+ *
+ * Состояние проверяется и восстанавливается после каждой записи, при каждом
+ * ACTION_SCREEN_OFF и по запросу ACTION_RECHECK: MediaRecorder может выбить
+ * тихую дорожку, а система — деактивировать сессию.
  */
 public class StandbyService extends Service {
 
     public static final String ACTION_APPLY = "ru.samokhin.voicekey.STANDBY_APPLY";
+    public static final String ACTION_RECHECK = "ru.samokhin.voicekey.STANDBY_RECHECK";
     public static final String KEY_SCREEN_OFF = "screen_off_capture";
     private static final String TAG = "Standby";
 
     public static volatile boolean running = false;
+    private static volatile StandbyService instance;
 
     private MediaSession session;
     private PowerManager.WakeLock wakeLock;
@@ -47,9 +53,35 @@ public class StandbyService extends Service {
     /** Последняя команда «стоп» из MediaSession — чтобы не дублировать вибрацию. */
     private long lastMediaStopAt = 0L;
 
+    /** Поднять/перезапустить дежурный сервис (после смахивания уведомления, записи, onResume). */
+    public static void ensureRunning(Context ctx) {
+        try {
+            Intent i = new Intent(ctx, StandbyService.class);
+            i.setAction(ACTION_RECHECK);
+            ctx.startForegroundService(i);
+        } catch (Exception e) {
+            Log.w(TAG, "ensureRunning: " + e);
+            Diag.fail(ctx, "дежурный сервис не поднялся: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Попросить живой сервис перепроверить сессию и тишину. */
+    public static void recheck(Context ctx) {
+        if (instance == null) {
+            ensureRunning(ctx);
+            return;
+        }
+        try {
+            instance.doRecheck();
+        } catch (Exception e) {
+            Log.w(TAG, "recheck: " + e);
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         ensureSession();
     }
 
@@ -58,6 +90,7 @@ public class StandbyService extends Service {
         startForeground(RecordService.NOTIF_STANDBY, RecordService.standbyNotification(this));
         running = true;
         applySettings();
+        doRecheck();
         return START_STICKY;
     }
 
@@ -88,6 +121,44 @@ public class StandbyService extends Service {
         deactivateSession();
         unregisterScreenReceiver();
         Log.i(TAG, "перехват при выключенном экране выключен");
+    }
+
+    /**
+     * Проверка состояния: сессия активна, тихая дорожка играет. Если MediaRecorder
+     * или система что-то погасили — поднимаем заново. Вызывается при старте,
+     * ACTION_SCREEN_OFF, после остановки записи и по ACTION_RECHECK.
+     */
+    private void doRecheck() {
+        if (!captureEnabled) {
+            return;
+        }
+        ensureSession();
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean screenOff = pm != null && !pm.isInteractive();
+        if (!screenOff) {
+            return;
+        }
+        try {
+            if (session != null && !session.isActive()) {
+                session.setActive(true);
+                Log.i(TAG, "сессия была неактивна — включил заново");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "setActive: " + e);
+        }
+        acquireWakeLock();
+        boolean broken;
+        try {
+            broken = silence == null || !silenceOn
+                    || silence.getPlayState() != AudioTrack.PLAYSTATE_PLAYING;
+        } catch (Exception e) {
+            broken = true;
+        }
+        if (broken) {
+            stopSilence();
+            startSilence();
+            Log.i(TAG, "тихая дорожка перезапущена");
+        }
     }
 
     private void ensureSession() {
@@ -122,6 +193,7 @@ public class StandbyService extends Service {
                     .build());
         } catch (Exception e) {
             Log.w(TAG, "MediaSession: " + e);
+            Diag.fail(this, "MediaSession не создалась: " + e.getClass().getSimpleName());
             session = null;
         }
     }
@@ -163,14 +235,19 @@ public class StandbyService extends Service {
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                     VolumeKeyRouter.reset();
                     activateSession();
+                    doRecheck();
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     deactivateSession();
+                    showPanelIfNeeded();
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    showPanelIfNeeded();
                 }
             }
         };
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -180,6 +257,18 @@ public class StandbyService extends Service {
         } catch (Exception e) {
             screenReceiver = null;
             Log.w(TAG, "receiver: " + e);
+            Diag.fail(this, "приёмник экрана не зарегистрирован: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Панель записи показывается, когда пользователь сам включает экран: если идёт
+     * запись или ещё не истекли 10 минут докидывания фото/холста после «Стоп».
+     */
+    private void showPanelIfNeeded() {
+        boolean active = RecordService.recording || SessionStore.activeRel(this) != null;
+        if (active) {
+            KeyService.showPanelNow();
         }
     }
 
@@ -251,6 +340,7 @@ public class StandbyService extends Service {
                     .build();
             if (track.getState() != AudioTrack.STATE_INITIALIZED) {
                 track.release();
+                Diag.fail(this, "тихая дорожка не инициализировалась");
                 return;
             }
             track.setVolume(0.01f);
@@ -275,6 +365,7 @@ public class StandbyService extends Service {
             silenceThread.start();
         } catch (Exception e) {
             Log.w(TAG, "silence: " + e);
+            Diag.fail(this, "тихая дорожка: " + e.getClass().getSimpleName());
             silence = null;
         }
     }
@@ -307,6 +398,9 @@ public class StandbyService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (instance == this) {
+            instance = null;
+        }
         disableCapture();
         try {
             if (session != null) {

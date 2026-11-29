@@ -36,6 +36,7 @@ public class SettingsActivity extends Activity {
     private TextView modelStatus;
     private TextView permsStatus;
     private TextView overlayStatus;
+    private TextView diagView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -143,6 +144,25 @@ public class SettingsActivity extends Activity {
         lockScreen.setOnClickListener(v -> openAppSettings());
         root.addView(lockScreen);
 
+        section("Диагностика запуска");
+        diagView = new TextView(this);
+        diagView.setTextSize(13);
+        diagView.setTextColor(MUTED);
+        diagView.setPadding(0, dp(4), 0, dp(4));
+        root.addView(diagView);
+        Button clearDiag = bigButton("Сбросить отметку о сбое");
+        clearDiag.setOnClickListener(v -> {
+            Diag.clear(this);
+            refresh();
+        });
+        root.addView(clearDiag);
+        Button restartStandby = bigButton("Перезапустить дежурный сервис");
+        restartStandby.setOnClickListener(v -> {
+            StandbyService.ensureRunning(this);
+            toast("Дежурный сервис перезапущен");
+        });
+        root.addView(restartStandby);
+
         section("Офлайн-распознавание");
         modelStatus = new TextView(this);
         modelStatus.setTextSize(13);
@@ -187,6 +207,23 @@ public class SettingsActivity extends Activity {
                 + " · Чтение архива: " + (media ? "да" : "нет"));
         accStatus.setText("Перехват кнопки: " + (isAccessibilityEnabled() ? "ВКЛ" : "ВЫКЛ"));
         accStatus.setTextColor(isAccessibilityEnabled() ? 0xFF2E7D32 : 0xFFC62828);
+        if (diagView != null) {
+            String last = Diag.last(this);
+            long press = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
+                    .getLong(KeyService.KEY_LAST_PRESS, 0L);
+            String source = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
+                    .getString("last_press_source", "");
+            StringBuilder sb = new StringBuilder();
+            sb.append(press > 0
+                    ? "Последнее нажатие кнопки: " + new java.text.SimpleDateFormat("HH:mm:ss",
+                    java.util.Locale.US).format(new java.util.Date(press))
+                    + (source.isEmpty() ? "" : " (" + source + ")")
+                    : "Нажатий кнопки ещё не было");
+            if (!last.isEmpty()) {
+                sb.append("\nПоследний сбой: ").append(last);
+            }
+            diagView.setText(sb.toString());
+        }
         if (overlayStatus != null) {
             boolean overlay = android.provider.Settings.canDrawOverlays(this);
             overlayStatus.setText("Поверх других приложений: " + (overlay ? "разрешено" : "запрещено"));
@@ -385,5 +422,10 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        // Постоянное уведомление могли смахнуть — дежурный сервис поднимаем заново.
+        if (getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
+                .getBoolean(StandbyService.KEY_SCREEN_OFF, true)) {
+            StandbyService.ensureRunning(this);
+        }
     }
 }

@@ -50,6 +50,7 @@ public class RecordStartActivity extends Activity {
             startForegroundService(i);
         } catch (Exception e) {
             Log.w(TAG, "старт записи: " + e);
+            Diag.fail(this, "микрофон-сервис не стартовал: " + e.getClass().getSimpleName());
         }
         ui.postDelayed(this::finish, 800);
     }

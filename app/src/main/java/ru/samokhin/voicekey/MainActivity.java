@@ -57,10 +57,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        try {
-            startForegroundService(new Intent(this, StandbyService.class));
-        } catch (Exception ignored) {
-        }
+        StandbyService.ensureRunning(this);
         buildChrome();
         new Thread(() -> {
             SessionStore.migrateLegacyIfNeeded(this);
@@ -90,6 +87,11 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         reload();
+        // Дежурный сервис мог быть остановлен (смахивание уведомления, экономия батареи).
+        if (getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
+                .getBoolean(StandbyService.KEY_SCREEN_OFF, true)) {
+            StandbyService.ensureRunning(this);
+        }
     }
 
     // ------------------------------------------------------------- каркас
