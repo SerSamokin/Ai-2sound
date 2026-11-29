@@ -60,6 +60,8 @@ public class EventActivity extends Activity {
     private MediaPlayer player;
     private boolean prepared = false;
     private boolean galleryBuilt = false;
+    private LinearLayout tagsBox;
+    private final java.util.List<TagStore.Tag> currentTags = new java.util.ArrayList<>();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
@@ -122,6 +124,11 @@ public class EventActivity extends Activity {
         infoView.setTextSize(13);
         infoView.setTextColor(MUTED);
         root.addView(infoView);
+
+        tagsBox = new LinearLayout(this);
+        tagsBox.setOrientation(LinearLayout.VERTICAL);
+        tagsBox.setPadding(0, dp(10), 0, 0);
+        root.addView(tagsBox);
 
         // Плеер
         LinearLayout playerBox = new LinearLayout(this);
@@ -208,6 +215,9 @@ public class EventActivity extends Activity {
         infoView.setText(new SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", new Locale("ru"))
                 .format(new Date(session.startedAt))
                 + (session.durationSec > 0 ? "  ·  " + formatDuration(session.durationSec) : ""));
+        currentTags.clear();
+        currentTags.addAll(session.tags);
+        renderTags();
         textView.setText(text == null ? "" : text);
         statusView.setText(statusText());
         buildGallery();
@@ -313,6 +323,151 @@ public class EventActivity extends Activity {
                 d.show();
             });
         }, "full-image").start();
+    }
+
+    // ----------------------------------------------------------- теги
+
+    private void renderTags() {
+        if (tagsBox == null) {
+            return;
+        }
+        tagsBox.removeAllViews();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        java.util.List<TagStore.Tag> all = TagStore.all(this);
+        for (final TagStore.Tag tag : all) {
+            boolean active = hasTag(tag);
+            TextView chip = tagChip(tag.name, active ? tag.color : 0xFFEDEFF3,
+                    active ? Color.WHITE : TEXT);
+            chip.setOnClickListener(v -> toggleTag(tag));
+            row.addView(chip);
+        }
+        TextView add = tagChip("+ Новый тег", 0xFFFFFFFF, ACCENT);
+        add.setOnClickListener(v -> newTagDialog());
+        row.addView(add);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        tagsBox.addView(scroll);
+    }
+
+    private TextView tagChip(String text, int bg, int textColor) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(13);
+        v.setPadding(dp(12), dp(7), dp(12), dp(7));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(6), dp(4));
+        v.setLayoutParams(lp);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(16));
+        d.setStroke(dp(1), bg == 0xFFFFFFFF ? 0xFFD7DAE0 : bg);
+        v.setBackground(d);
+        v.setTextColor(textColor);
+        return v;
+    }
+
+    private boolean hasTag(TagStore.Tag tag) {
+        for (TagStore.Tag t : currentTags) {
+            if (!t.id.isEmpty() && t.id.equals(tag.id)) {
+                return true;
+            }
+            if (t.name.equalsIgnoreCase(tag.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void toggleTag(TagStore.Tag tag) {
+        boolean removed = false;
+        for (int i = 0; i < currentTags.size(); i++) {
+            TagStore.Tag t = currentTags.get(i);
+            if ((!t.id.isEmpty() && t.id.equals(tag.id))
+                    || t.name.equalsIgnoreCase(tag.name)) {
+                currentTags.remove(i);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) {
+            currentTags.add(tag);
+        }
+        persistTags();
+        renderTags();
+    }
+
+    private void persistTags() {
+        final java.util.List<TagStore.Tag> snapshot = new java.util.ArrayList<>(currentTags);
+        final String target = rel;
+        new Thread(() -> SessionStore.setTags(this, target, snapshot), "save-tags").start();
+    }
+
+    private void newTagDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        final EditText input = new EditText(this);
+        input.setHint("Название тега");
+        input.setSingleLine(true);
+        box.addView(input);
+
+        final int[] chosen = {TagStore.PALETTE[0]};
+        LinearLayout colors = new LinearLayout(this);
+        colors.setOrientation(LinearLayout.HORIZONTAL);
+        final java.util.List<TextView> swatches = new java.util.ArrayList<>();
+        for (int color : TagStore.PALETTE) {
+            TextView sw = new TextView(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
+            lp.setMargins(dp(2), dp(10), dp(2), 0);
+            sw.setLayoutParams(lp);
+            sw.setBackgroundColor(color);
+            sw.setAlpha(color == chosen[0] ? 1f : 0.35f);
+            swatches.add(sw);
+            final int c = color;
+            sw.setOnClickListener(v -> {
+                chosen[0] = c;
+                for (TextView s2 : swatches) {
+                    s2.setAlpha(0.35f);
+                }
+                sw.setAlpha(1f);
+            });
+            colors.addView(sw);
+        }
+        box.addView(colors);
+        box.addView(hint("Цвет можно выбрать касанием."));
+
+        new AlertDialog.Builder(this)
+                .setTitle("Новый тег")
+                .setView(box)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Создать", (d, w) -> {
+                    TagStore.Tag tag = TagStore.create(this, input.getText().toString(), chosen[0]);
+                    if (tag == null) {
+                        toast("Введите название тега");
+                        return;
+                    }
+                    if (!hasTag(tag)) {
+                        currentTags.add(tag);
+                    }
+                    persistTags();
+                    renderTags();
+                })
+                .show();
+    }
+
+    private TextView hint(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(12);
+        t.setTextColor(MUTED);
+        t.setPadding(0, dp(6), 0, 0);
+        return t;
     }
 
     // ------------------------------------------------------------- плеер
@@ -427,9 +582,34 @@ public class EventActivity extends Activity {
     private void copyText() {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("Ai-2sound", textView.getText().toString()));
-            toast("Текст скопирован");
+            cm.setPrimaryClip(ClipData.newPlainText("Ai-2sound", formattedText()));
+            toast("Дата, теги и текст скопированы");
         }
+    }
+
+    /** Оформление записи для «Поделиться» и буфера: дата/время, теги, расшифровка. */
+    private String formattedText() {
+        StringBuilder sb = new StringBuilder();
+        if (session != null) {
+            sb.append(new SimpleDateFormat("d MMMM yyyy, HH:mm", new Locale("ru"))
+                    .format(new Date(session.startedAt)));
+            if (session.durationSec > 0) {
+                sb.append(" · ").append(formatDuration(session.durationSec));
+            }
+        }
+        if (!currentTags.isEmpty()) {
+            sb.append("\nТеги: ");
+            for (int i = 0; i < currentTags.size(); i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(currentTags.get(i).name);
+            }
+        }
+        sb.append("\n\n");
+        String text = textView == null ? "" : textView.getText().toString().trim();
+        sb.append(text.isEmpty() ? "(без расшифровки)" : text);
+        return sb.toString();
     }
 
     private void retry() {
@@ -443,7 +623,7 @@ public class EventActivity extends Activity {
     }
 
     private void share() {
-        String text = textView.getText().toString().trim();
+        String body = formattedText();
         List<SessionStore.Entry> images = session == null
                 ? new java.util.ArrayList<SessionStore.Entry>() : session.images();
         try {
@@ -455,14 +635,22 @@ public class EventActivity extends Activity {
                 Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE);
                 i.setType("image/*");
                 i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
-                i.putExtra(Intent.EXTRA_TEXT, text);
+                i.putExtra(Intent.EXTRA_TEXT, body);
+                i.putExtra(Intent.EXTRA_SUBJECT, titleView.getText().toString());
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                // ClipData с правом чтения: требование Android 14 для шаринга медиа
+                // (иначе Teams и др. получают пустые вложения).
+                ClipData clip = ClipData.newUri(getContentResolver(), "images", uris.get(0));
+                for (int k = 1; k < uris.size(); k++) {
+                    clip.addItem(new ClipData.Item(uris.get(k)));
+                }
+                i.setClipData(clip);
                 startActivity(Intent.createChooser(i, "Поделиться"));
             } else {
                 Intent i = new Intent(Intent.ACTION_SEND);
                 i.setType("text/plain");
                 i.putExtra(Intent.EXTRA_SUBJECT, titleView.getText().toString());
-                i.putExtra(Intent.EXTRA_TEXT, text);
+                i.putExtra(Intent.EXTRA_TEXT, body);
                 startActivity(Intent.createChooser(i, "Поделиться"));
             }
         } catch (Exception e) {

@@ -2,6 +2,7 @@ package ru.samokhin.voicekey;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -37,6 +38,7 @@ public class SettingsActivity extends Activity {
     private TextView permsStatus;
     private TextView overlayStatus;
     private TextView diagView;
+    private LinearLayout tagsList;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -144,6 +146,16 @@ public class SettingsActivity extends Activity {
         lockScreen.setOnClickListener(v -> openAppSettings());
         root.addView(lockScreen);
 
+        section("Теги");
+        root.addView(hint("Теги хранятся в meta.json каждой записи внутри Download/Ai2sound-Archive — "
+                + "переживают копирование архива на ПК."));
+        tagsList = new LinearLayout(this);
+        tagsList.setOrientation(LinearLayout.VERTICAL);
+        root.addView(tagsList);
+        Button newTag = bigButton("Новый тег");
+        newTag.setOnClickListener(v -> editTagDialog(null));
+        root.addView(newTag);
+
         section("Диагностика запуска");
         diagView = new TextView(this);
         diagView.setTextSize(13);
@@ -207,6 +219,7 @@ public class SettingsActivity extends Activity {
                 + " · Чтение архива: " + (media ? "да" : "нет"));
         accStatus.setText("Перехват кнопки: " + (isAccessibilityEnabled() ? "ВКЛ" : "ВЫКЛ"));
         accStatus.setTextColor(isAccessibilityEnabled() ? 0xFF2E7D32 : 0xFFC62828);
+        renderTags();
         if (diagView != null) {
             String last = Diag.last(this);
             long press = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
@@ -356,6 +369,107 @@ public class SettingsActivity extends Activity {
         } catch (Exception e) {
             return "?";
         }
+    }
+
+    private void renderTags() {
+        if (tagsList == null) {
+            return;
+        }
+        tagsList.removeAllViews();
+        java.util.List<TagStore.Tag> all = TagStore.all(this);
+        if (all.isEmpty()) {
+            tagsList.addView(hint("Тегов пока нет"));
+            return;
+        }
+        for (final TagStore.Tag t : all) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+
+            TextView dot = new TextView(this);
+            dot.setText("");
+            dot.setBackgroundColor(t.color);
+            LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(14), dp(14));
+            dotParams.setMargins(0, 0, dp(10), 0);
+            row.addView(dot, dotParams);
+
+            TextView name = new TextView(this);
+            name.setText(t.name);
+            name.setTextSize(15);
+            name.setTextColor(TEXT);
+            row.addView(name, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView edit = new TextView(this);
+            edit.setText("Изменить");
+            edit.setTextSize(13);
+            edit.setTextColor(ACCENT);
+            row.addView(edit);
+
+            row.setOnClickListener(v -> editTagDialog(t));
+            tagsList.addView(row);
+        }
+    }
+
+    /** Создание (tag == null) или изменение тега: имя, цвет, удаление. */
+    private void editTagDialog(final TagStore.Tag tag) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        final EditText input = new EditText(this);
+        input.setHint("Название тега");
+        input.setSingleLine(true);
+        if (tag != null) {
+            input.setText(tag.name);
+        }
+        box.addView(input);
+
+        final int[] chosen = {tag == null ? TagStore.PALETTE[0] : tag.color};
+        LinearLayout colors = new LinearLayout(this);
+        colors.setOrientation(LinearLayout.HORIZONTAL);
+        final java.util.List<TextView> swatches = new java.util.ArrayList<>();
+        for (int color : TagStore.PALETTE) {
+            TextView sw = new TextView(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
+            lp.setMargins(dp(2), dp(10), dp(2), 0);
+            sw.setLayoutParams(lp);
+            sw.setBackgroundColor(color);
+            sw.setAlpha(color == chosen[0] ? 1f : 0.35f);
+            swatches.add(sw);
+            final int c = color;
+            sw.setOnClickListener(v -> {
+                chosen[0] = c;
+                for (TextView s2 : swatches) {
+                    s2.setAlpha(0.35f);
+                }
+                sw.setAlpha(1f);
+            });
+            colors.addView(sw);
+        }
+        box.addView(colors);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(tag == null ? "Новый тег" : "Тег")
+                .setView(box)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton(tag == null ? "Создать" : "Сохранить", (d, w) -> {
+                    if (tag == null) {
+                        TagStore.create(this, input.getText().toString(), chosen[0]);
+                    } else {
+                        TagStore.update(this, tag.id, input.getText().toString(), chosen[0]);
+                    }
+                    renderTags();
+                });
+        if (tag != null) {
+            b.setNeutralButton("Удалить", (d, w) -> {
+                TagStore.delete(this, tag.id);
+                renderTags();
+                toast("Тег удалён из справочника; в записях он остаётся");
+            });
+        }
+        b.show();
     }
 
     private void section(String text) {

@@ -85,7 +85,8 @@ public final class SessionStore {
         public String title = "";
         public String transcriptStatus = STATUS_NONE;
         public String category = "";
-        public String tags = "";
+        /** Теги записи (хранятся в meta.json внутри папки сессии). */
+        public final List<TagStore.Tag> tags = new ArrayList<>();
         public String summary = "";
         public final List<Entry> files = new ArrayList<>();
         private String transcript;
@@ -106,6 +107,16 @@ public final class SessionStore {
                 }
             }
             return null;
+        }
+
+        /** Есть ли рисунок с холста (sketch_*.png). */
+        public boolean hasSketch() {
+            for (Entry e : files) {
+                if (e.name.toLowerCase(Locale.US).startsWith("sketch_")) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public List<Entry> images() {
@@ -318,6 +329,45 @@ public final class SessionStore {
         int duration = old == null ? 0 : old.optInt("durationSec", 0);
         writeMeta(ctx, rel, started, duration,
                 text.trim().isEmpty() ? STATUS_NONE : STATUS_DONE, old);
+    }
+
+    /** Назначить записи набор тегов (пишется в meta.json внутри папки сессии). */
+    public static void setTags(Context ctx, String rel, List<TagStore.Tag> tags) {
+        JSONObject old = readMetaObject(ctx, rel);
+        if (old == null) {
+            old = new JSONObject();
+        }
+        try {
+            JSONArray arr = new JSONArray();
+            for (TagStore.Tag t : tags) {
+                arr.put(t.toJson());
+            }
+            old.put("tags", arr);
+            if (!old.has("id")) {
+                old.put("id", java.util.UUID.randomUUID().toString());
+            }
+            if (!old.has("timestamp")) {
+                old.put("timestamp", iso(stampOf(rel)));
+            }
+            if (!old.has("transcriptStatus")) {
+                old.put("transcriptStatus", STATUS_NONE);
+            }
+            if (!old.has("files")) {
+                JSONArray files = new JSONArray();
+                for (String name : scanFilesIn(ctx, rel).keySet()) {
+                    if (META.equals(name) || name.startsWith(".")) {
+                        continue;
+                    }
+                    JSONObject item = new JSONObject();
+                    item.put("name", name);
+                    files.put(item);
+                }
+                old.put("files", files);
+            }
+            writeFile(ctx, rel, META, "application/json",
+                    old.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
     }
 
     /** Переименовать/задать заголовок записи. */
@@ -664,7 +714,24 @@ public final class SessionStore {
             s.summary = meta.optString("summary", "");
             JSONArray tags = meta.optJSONArray("tags");
             if (tags != null) {
-                s.tags = tags.toString();
+                for (int i = 0; i < tags.length(); i++) {
+                    Object item = tags.opt(i);
+                    if (item instanceof JSONObject) {
+                        JSONObject o = (JSONObject) item;
+                        String name = o.optString("name", "");
+                        if (!name.isEmpty()) {
+                            s.tags.add(new TagStore.Tag(
+                                    o.optString("id", ""), name,
+                                    o.optInt("color", TagStore.PALETTE[0])));
+                        }
+                    } else if (item != null) {
+                        // старый формат: просто имена
+                        String name = String.valueOf(item);
+                        if (!name.trim().isEmpty()) {
+                            s.tags.add(new TagStore.Tag("", name.trim(), TagStore.PALETTE[0]));
+                        }
+                    }
+                }
             }
         } else {
             s.transcriptStatus = s.hasAudio() ? STATUS_PENDING : STATUS_NONE;

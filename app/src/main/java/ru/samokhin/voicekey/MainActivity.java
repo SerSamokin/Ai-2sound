@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -53,6 +54,9 @@ public class MainActivity extends Activity {
     private String selectedDay;
     private boolean listMode = false;
     private boolean loading = false;
+    private final java.util.LinkedHashSet<String> selectedTags = new java.util.LinkedHashSet<>();
+    private boolean filterPhotos = false;
+    private boolean filterSketches = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -245,6 +249,7 @@ public class MainActivity extends Activity {
     }
 
     private void renderList() {
+        body.addView(filterBar());
         String q = query();
         List<SessionStore.Session> items = new ArrayList<>();
         for (SessionStore.Session s : sessions) {
@@ -270,6 +275,27 @@ public class MainActivity extends Activity {
     }
 
     private boolean matches(SessionStore.Session s, String q) {
+        for (String need : selectedTags) {
+            boolean found = false;
+            for (TagStore.Tag tag : s.tags) {
+                if (tag.name.equalsIgnoreCase(need)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false; // выбраны несколько тегов — запись должна иметь все
+            }
+        }
+        if (filterPhotos && s.images().isEmpty()) {
+            return false;
+        }
+        if (filterSketches && !s.hasSketch()) {
+            return false;
+        }
+        if (q.isEmpty()) {
+            return true;
+        }
         if (title(s).toLowerCase(Locale.getDefault()).contains(q)) {
             return true;
         }
@@ -481,6 +507,79 @@ public class MainActivity extends Activity {
         }
         text = text.replace('\n', ' ').replace('\r', ' ').trim();
         return text.length() > 120 ? text.substring(0, 120) + "…" : text;
+    }
+
+    /** Панель фильтров Ленты: теги (мультивыбор), «С фото», «С холстом», сброс. */
+    private View filterBar() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(10), 0, dp(2));
+
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (TagStore.Tag t : TagStore.all(this)) {
+            names.add(t.name);
+        }
+        for (SessionStore.Session s : sessions) {
+            for (TagStore.Tag t : s.tags) {
+                names.add(t.name);
+            }
+        }
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        boolean noFilters = selectedTags.isEmpty() && !filterPhotos && !filterSketches;
+        row.addView(filterChip("Все", noFilters, () -> {
+            selectedTags.clear();
+            filterPhotos = false;
+            filterSketches = false;
+            render();
+        }));
+        for (final String name : names) {
+            final boolean active = selectedTags.contains(name);
+            row.addView(filterChip(name, active, () -> {
+                if (!selectedTags.remove(name)) {
+                    selectedTags.add(name);
+                }
+                render();
+            }));
+        }
+        scroll.addView(row);
+        box.addView(scroll);
+
+        LinearLayout quick = new LinearLayout(this);
+        quick.setOrientation(LinearLayout.HORIZONTAL);
+        quick.setPadding(0, dp(6), 0, 0);
+        quick.addView(filterChip("С фото", filterPhotos, () -> {
+            filterPhotos = !filterPhotos;
+            render();
+        }));
+        LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qp.setMargins(dp(6), 0, 0, 0);
+        quick.addView(filterChip("С холстом", filterSketches, () -> {
+            filterSketches = !filterSketches;
+            render();
+        }), qp);
+        box.addView(quick);
+        return box;
+    }
+
+    private TextView filterChip(String text, boolean active, Runnable onClick) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(13);
+        v.setPadding(dp(12), dp(7), dp(12), dp(7));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(6), 0);
+        v.setLayoutParams(lp);
+        v.setBackground(cardBg(active ? ACCENT : 0xFFFFFFFF, active ? ACCENT : 0xFFE5E7EB, 16));
+        v.setTextColor(active ? Color.WHITE : TEXT);
+        v.setOnClickListener(x -> onClick.run());
+        return v;
     }
 
     private View card(final SessionStore.Session s) {
