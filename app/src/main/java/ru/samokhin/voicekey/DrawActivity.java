@@ -55,40 +55,30 @@ public class DrawActivity extends Activity {
         int pad = dp(8);
         root.setPadding(pad, pad, pad, pad);
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-
+        // Строка 1: палитра цветов.
+        LinearLayout palette = new LinearLayout(this);
+        palette.setOrientation(LinearLayout.HORIZONTAL);
+        palette.setGravity(Gravity.CENTER_VERTICAL);
         for (int c : COLORS) {
             TextView sw = new TextView(this);
             sw.setText("  ");
             sw.setBackgroundColor(c);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
-            lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            lp.setMargins(dp(2), dp(2), dp(2), dp(2));
             sw.setLayoutParams(lp);
             sw.setOnClickListener(v -> canvasView.setColor(c));
-            bar.addView(sw);
+            palette.addView(sw);
         }
+        root.addView(palette);
 
-        Button eraser = new Button(this);
-        eraser.setText("Стереть");
-        eraser.setOnClickListener(v -> canvasView.setEraser(true));
-        bar.addView(eraser);
-
-        Button clear = new Button(this);
-        clear.setText("Очистить");
-        clear.setOnClickListener(v -> canvasView.clear());
-        bar.addView(clear);
-
-        Button save = new Button(this);
-        save.setText("Сохранить");
-        save.setOnClickListener(v -> saveImage());
-        bar.addView(save);
-
-        scroll.addView(bar);
-        root.addView(scroll);
+        // Строка 2: инструменты — компактно и целиком по ширине экрана.
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setPadding(0, dp(4), 0, dp(2));
+        tools.addView(toolButton("Стереть", v -> canvasView.setEraser(true)), toolWeight());
+        tools.addView(toolButton("Очистить", v -> canvasView.clear()), toolWeight());
+        tools.addView(toolButton("Сохранить", v -> saveImage()), toolWeight());
+        root.addView(tools);
 
         canvasView = new CanvasView(this);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
@@ -117,6 +107,27 @@ public class DrawActivity extends Activity {
         } catch (Exception e) {
             toast("Ошибка сохранения: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Компактная кнопка панели инструментов — три штуки влезают в строку целиком. */
+    private Button toolButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setPadding(dp(4), 0, dp(4), 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private LinearLayout.LayoutParams toolWeight() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        return lp;
     }
 
     private void toast(String s) {
