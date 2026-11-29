@@ -107,6 +107,12 @@ public class MainActivity extends Activity {
         }
         UploadJobService.schedule(this);
 
+        // Старые сессии (плоские voice_*.m4a и папки без meta.json) — в общую очередь.
+        new Thread(() -> {
+            SessionStore.migrateLegacyIfNeeded(this);
+            runOnUiThread(this::updateUploadStatus);
+        }, "legacy-migrate").start();
+
         rec = new Button(this);
         rec.setText("Начать запись");
         rec.setTextSize(18);

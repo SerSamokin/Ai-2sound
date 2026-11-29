@@ -208,6 +208,80 @@ public final class SessionStore {
         return out;
     }
 
+    /**
+     * Однократная миграция старых сессий: плоские voice_*.m4a в корне inbox
+     * раскладываются по папкам session_*, а папкам без meta.json он дописывается.
+     * Иначе сессии v0.4–0.6 навсегда остаются вне очереди отправки.
+     */
+    public static void migrateLegacyIfNeeded(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (p.getBoolean("legacy_migrated", false)) {
+            return;
+        }
+        migrateLegacy(ctx);
+        p.edit().putBoolean("legacy_migrated", true).commit();
+    }
+
+    private static void migrateLegacy(Context ctx) {
+        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.DATE_ADDED},
+                MediaStore.Downloads.RELATIVE_PATH + "=?",
+                new String[]{ROOT + "/"},
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    long added = c.getLong(2);
+                    if (name == null) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase();
+                    if (!lower.endsWith(".m4a") && !lower.endsWith(".mp4") && !lower.endsWith(".wav")) {
+                        continue; // фото/холст без аудио отправлять нечего
+                    }
+                    String session = "session_" + legacyStamp(name, added);
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, folder(session));
+                    try {
+                        ctx.getContentResolver().update(
+                                android.content.ContentUris.withAppendedId(base, id), cv, null, null);
+                        writeMeta(ctx, session, added * 1000L, added * 1000L);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // Папки session_* без meta.json (созданы в 0.7) — дописываем метаданные.
+        for (String s : sessions(ctx)) {
+            boolean hasMeta = false;
+            for (String[] f : files(ctx, s)) {
+                if ("meta.json".equals(f[0])) {
+                    hasMeta = true;
+                    break;
+                }
+            }
+            if (!hasMeta) {
+                writeMeta(ctx, s, 0L, System.currentTimeMillis());
+            }
+        }
+    }
+
+    /** Имя из voice_ГГГГММДД_ЧЧММСС.m4a, иначе — из времени добавления файла. */
+    private static String legacyStamp(String name, long addedSeconds) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(\\d{8}_\\d{6})").matcher(name);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                .format(new Date(addedSeconds > 0 ? addedSeconds * 1000L : System.currentTimeMillis()));
+    }
+
     private static void writeMeta(Context ctx, String name, long started, long closed) {
         try {
             JSONObject meta = new JSONObject();

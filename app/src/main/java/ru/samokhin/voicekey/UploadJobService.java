@@ -87,6 +87,7 @@ public class UploadJobService extends JobService {
     }
 
     private boolean uploadAll(Context ctx) {
+        SessionStore.migrateLegacyIfNeeded(ctx);
         if (!UploadConfig.configured(ctx)) {
             return false;
         }
