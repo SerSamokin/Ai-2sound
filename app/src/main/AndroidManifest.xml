@@ -14,6 +14,8 @@
     <!-- Разрешение «поверх других приложений» даёт системе право разрешить старт
          активности из фона: без него запись при погашенном экране может не подняться. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Резервное уведомление показывается поверх блокировки. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- Чтение собственного архива в Download: на 33+ — медиа-разрешения, ниже — общий доступ. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />

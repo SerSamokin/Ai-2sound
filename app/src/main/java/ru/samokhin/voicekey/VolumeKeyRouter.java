@@ -134,11 +134,8 @@ public final class VolumeKeyRouter {
             if (RecordService.recording) {
                 return;
             }
-            boolean active = SessionStore.activeRel(ctx) != null;
-            if (!active) {
-                Diag.fail(ctx, "запись не началась после двойного нажатия (экран погашен)");
-                fallbackNotification(ctx);
-            }
+            Diag.fail(ctx, "запись не началась после двойного нажатия (экран погашен)");
+            fallbackNotification(ctx);
         }, 2500);
     }
 
@@ -159,12 +156,12 @@ public final class VolumeKeyRouter {
                 ch.setShowBadge(true);
                 nm.createNotificationChannel(ch);
             }
-            Intent start = new Intent(ctx, RecordService.class);
-            start.setAction(RecordService.ACTION_TOGGLE);
-            PendingIntent startPi = PendingIntent.getForegroundService(ctx, 21, start,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            // Старт идёт через прозрачную активность: mic-сервис из фона Android 14
+            // не создаёт даже по нажатию кнопки уведомления (нужна видимая активность).
             Intent open = new Intent(ctx, RecordStartActivity.class);
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            PendingIntent startPi = PendingIntent.getActivity(ctx, 21, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             PendingIntent fullPi = PendingIntent.getActivity(ctx, 22, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             Notification.Builder b = new Notification.Builder(ctx, CHANNEL_FALLBACK)

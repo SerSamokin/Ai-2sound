@@ -55,6 +55,9 @@ public class StandbyService extends Service {
 
     /** Поднять/перезапустить дежурный сервис (после смахивания уведомления, записи, onResume). */
     public static void ensureRunning(Context ctx) {
+        if (!captureWanted(ctx)) {
+            return; // тумблер выключен — дежурный сервис не нужен
+        }
         try {
             Intent i = new Intent(ctx, StandbyService.class);
             i.setAction(ACTION_RECHECK);
@@ -63,6 +66,12 @@ public class StandbyService extends Service {
             Log.w(TAG, "ensureRunning: " + e);
             Diag.fail(ctx, "дежурный сервис не поднялся: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Включён ли перехват при погашенном экране (по умолчанию — да). */
+    public static boolean captureWanted(Context ctx) {
+        return ctx.getSharedPreferences(KeyService.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SCREEN_OFF, true);
     }
 
     /** Попросить живой сервис перепроверить сессию и тишину. */

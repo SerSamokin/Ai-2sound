@@ -149,6 +149,9 @@ public class KeyService extends AccessibilityService {
             return;
         }
         s.ui.post(() -> {
+            if (instance != s) {
+                return; // служба отключилась между постом и выполнением
+            }
             if (RecordService.recording || SessionStore.activeRel(s) != null) {
                 s.showPanel();
             }

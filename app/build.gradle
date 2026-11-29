@@ -23,7 +23,7 @@ android {
         applicationId 'ru.samokhin.voicekey'
         minSdk 29
         targetSdk 34
-        versionCode 17
+        versionCode 18
         versionName '1.0.2-local'
         // Реальное устройство — Realme C75 (arm64). Ядро Vosk весит ~15 МБ на ABI.
         ndk {
