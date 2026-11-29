@@ -112,6 +112,9 @@ public class HermesActivity extends Activity {
         root.addView(hint("Задание проверит Hermes: текст заметки, расшифровки, фото и рисунки "
                 + "с холста. Обмен идёт через файлы записи, без сети; ответ обычно появляется "
                 + "в течение нескольких минут."));
+        root.addView(hint("Что можно спросить: «Сделай резюме и выпиши задачи со сроками», "
+                + "«Проверь, нет ли противоречий между текстом и фото», "
+                + "«Что на рисунках и как связано с текстом?»"));
 
         task = new EditText(this);
         task.setHint("Что проверить или сделать с этой записью?");
@@ -125,6 +128,25 @@ public class HermesActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         tp.setMargins(0, dp(12), 0, 0);
         root.addView(task, tp);
+
+        // Готовые примеры заданий — одно касание, чтобы не набирать текст.
+        String[] samples = {
+                "Сделай резюме записи и выпиши все задачи с датами и сроками.",
+                "Проверь запись на противоречия: совпадает ли текст с фото и рисунками.",
+                "Выдели только поручения и напоминания, отметь, чего не хватает."
+        };
+        for (final String sample : samples) {
+            Button chip = smallButton("＋ " + (sample.length() > 34
+                    ? sample.substring(0, 34) + "…" : sample));
+            chip.setOnClickListener(v -> {
+                task.setText(sample);
+                task.setSelection(task.getText().length());
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            cp.setMargins(0, dp(6), 0, 0);
+            root.addView(chip, cp);
+        }
 
         voice = smallButton("🎤 Сказать голосом");
         voice.setOnClickListener(v -> toggleVoice());
