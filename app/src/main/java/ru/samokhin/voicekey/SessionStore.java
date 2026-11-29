@@ -213,16 +213,18 @@ public final class SessionStore {
      * раскладываются по папкам session_*, а папкам без meta.json он дописывается.
      * Иначе сессии v0.4–0.6 навсегда остаются вне очереди отправки.
      */
-    public static void migrateLegacyIfNeeded(Context ctx) {
+    public static synchronized void migrateLegacyIfNeeded(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (p.getBoolean("legacy_migrated", false)) {
             return;
         }
-        migrateLegacy(ctx);
-        p.edit().putBoolean("legacy_migrated", true).commit();
+        boolean clean = migrateLegacy(ctx);
+        // Флаг только если плоский корень действительно опустел: иначе повторим в следующий раз.
+        p.edit().putBoolean("legacy_migrated", clean).commit();
     }
 
-    private static void migrateLegacy(Context ctx) {
+    /** @return true, если в корне inbox не осталось неразобранных аудиофайлов. */
+    private static boolean migrateLegacy(Context ctx) {
         Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         try (Cursor c = ctx.getContentResolver().query(
                 base,
@@ -248,7 +250,10 @@ public final class SessionStore {
                     try {
                         ctx.getContentResolver().update(
                                 android.content.ContentUris.withAppendedId(base, id), cv, null, null);
-                        writeMeta(ctx, session, added * 1000L, added * 1000L);
+                        // Свой UUID на каждую сессию: общий ключ склеил бы их на сервере и
+                        // после первого 2xx удалил бы остальные файлы с телефона.
+                        writeMeta(ctx, session, added * 1000L, added * 1000L,
+                                java.util.UUID.randomUUID().toString());
                     } catch (Exception ignored) {
                     }
                 }
@@ -257,7 +262,11 @@ public final class SessionStore {
         }
 
         // Папки session_* без meta.json (созданы в 0.7) — дописываем метаданные.
+        String active = activeName(ctx);
         for (String s : sessions(ctx)) {
+            if (s != null && s.equals(active)) {
+                continue; // запись идёт прямо сейчас — meta.json напишет end()
+            }
             boolean hasMeta = false;
             for (String[] f : files(ctx, s)) {
                 if ("meta.json".equals(f[0])) {
@@ -266,9 +275,52 @@ public final class SessionStore {
                 }
             }
             if (!hasMeta) {
-                writeMeta(ctx, s, 0L, System.currentTimeMillis());
+                long started = stampOf(s);
+                writeMeta(ctx, s, started, System.currentTimeMillis(),
+                        java.util.UUID.randomUUID().toString());
             }
         }
+        return countFlatAudio(ctx) == 0;
+    }
+
+    /** Сколько аудиофайлов осталось в корне inbox (не в папках session_*). */
+    private static int countFlatAudio(Context ctx) {
+        int n = 0;
+        try (Cursor c = ctx.getContentResolver().query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{MediaStore.Downloads.DISPLAY_NAME},
+                MediaStore.Downloads.RELATIVE_PATH + "=?",
+                new String[]{ROOT + "/"},
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    String name = c.getString(0);
+                    if (name == null) {
+                        continue;
+                    }
+                    String lower = name.toLowerCase();
+                    if (lower.endsWith(".m4a") || lower.endsWith(".mp4") || lower.endsWith(".wav")) {
+                        n++;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return n;
+    }
+
+    /** Время начала из имени session_ГГГГММДД_ЧЧММСС. */
+    private static long stampOf(String sessionName) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(\\d{8}_\\d{6})").matcher(sessionName);
+            if (m.find()) {
+                return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                        .parse(m.group(1)).getTime();
+            }
+        } catch (Exception ignored) {
+        }
+        return System.currentTimeMillis();
     }
 
     /** Имя из voice_ГГГГММДД_ЧЧММСС.m4a, иначе — из времени добавления файла. */
@@ -283,6 +335,10 @@ public final class SessionStore {
     }
 
     private static void writeMeta(Context ctx, String name, long started, long closed) {
+        writeMeta(ctx, name, started, closed, null);
+    }
+
+    private static void writeMeta(Context ctx, String name, long started, long closed, String idempotency) {
         try {
             JSONObject meta = new JSONObject();
             meta.put("session", name);
@@ -292,7 +348,8 @@ public final class SessionStore {
             }
             meta.put("app", "Ai-2sound " + version(ctx));
             meta.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
-            meta.put("idempotency_key", idempotencyKey(ctx));
+            meta.put("idempotency_key",
+                    (idempotency == null || idempotency.isEmpty()) ? idempotencyKey(ctx) : idempotency);
             JSONArray arr = new JSONArray();
             for (String[] f : files(ctx, name)) {
                 if ("meta.json".equals(f[0])) {
