@@ -1,0 +1,341 @@
+package ru.samokhin.voicekey;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.Html;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/** Настройки: разрешения, realme UI, офлайн-модель, путь архива. */
+public class SettingsActivity extends Activity {
+
+    private static final int REQ_PERMS = 51;
+
+    private static final int BG = 0xFFF4F5F7;
+    private static final int TEXT = 0xFF1B1B1F;
+    private static final int MUTED = 0xFF6B7280;
+    private static final int ACCENT = 0xFF2F6FED;
+
+    private LinearLayout root;
+    private TextView accStatus;
+    private TextView modelStatus;
+    private TextView permsStatus;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(28));
+        scroll.addView(root);
+
+        Button back = smallButton("‹ Назад");
+        back.setOnClickListener(v -> finish());
+        root.addView(back);
+
+        TextView title = new TextView(this);
+        title.setText("Настройки");
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(TEXT);
+        title.setPadding(0, dp(12), 0, dp(4));
+        root.addView(title);
+
+        permsStatus = new TextView(this);
+        permsStatus.setTextSize(13);
+        permsStatus.setTextColor(MUTED);
+        root.addView(permsStatus);
+
+        section("Разрешения");
+        root.addView(hint("Микрофон и уведомления нужны для записи; доступ к медиа — чтобы читать уже сохранённые файлы архива."));
+        Button perms = bigButton("Выдать разрешения");
+        perms.setOnClickListener(v -> askPermissions());
+        root.addView(perms);
+        Button appSettings = bigButton("Настройки приложения");
+        appSettings.setOnClickListener(v -> openAppSettings());
+        root.addView(appSettings);
+
+        section("Запись кнопкой громкости");
+        accStatus = new TextView(this);
+        accStatus.setTextSize(13);
+        accStatus.setTextColor(MUTED);
+        root.addView(accStatus);
+        root.addView(hint("Двойное нажатие «громкость вниз» — начать/остановить запись, одно «громкость вверх» — стоп."));
+        Button acc = bigButton("Открыть «Специальные возможности»");
+        acc.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (Exception e) {
+                toast("Откройте Настройки → Специальные возможности вручную");
+            }
+        });
+        root.addView(acc);
+
+        section("Живучесть на realme UI");
+        root.addView(hint(checklist()));
+        Button battery = bigButton("Батарея: без ограничений");
+        battery.setOnClickListener(v -> requestIgnoreBattery());
+        root.addView(battery);
+        Button autostart = bigButton("Автозапуск приложения");
+        autostart.setOnClickListener(v -> openAutostart());
+        root.addView(autostart);
+        Button lockScreen = bigButton("Отображение на экране блокировки");
+        lockScreen.setOnClickListener(v -> openAppSettings());
+        root.addView(lockScreen);
+
+        section("Офлайн-распознавание");
+        modelStatus = new TextView(this);
+        modelStatus.setTextSize(13);
+        modelStatus.setTextColor(MUTED);
+        root.addView(modelStatus);
+        root.addView(hint("Модель Vosk (русский, ~46 МБ) лежит внутри приложения и работает без интернета."));
+        Button prepare = bigButton("Подготовить модель сейчас");
+        prepare.setOnClickListener(v -> prepareModel());
+        root.addView(prepare);
+
+        section("Архив");
+        root.addView(hint("Записи хранятся на телефоне:\n" + SessionStore.ROOT
+                + "/ГГГГ-ММ/session_ГГГГММДД_ЧЧММСС/"));
+
+        TextView version = new TextView(this);
+        version.setTextSize(12);
+        version.setTextColor(MUTED);
+        version.setPadding(0, dp(16), 0, 0);
+        version.setText("Версия " + versionName() + " · офлайн-режим, без сервера");
+        root.addView(version);
+
+        setContentView(scroll);
+        refresh();
+        if (Asr.unpacked(this)) {
+            modelStatus.setText("Модель готова в памяти приложения");
+        }
+    }
+
+    private void refresh() {
+        boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean notif = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        boolean media = true;
+        if (Build.VERSION.SDK_INT >= 33) {
+            media = checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED;
+        } else {
+            media = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+        }
+        permsStatus.setText("Микрофон: " + (mic ? "да" : "нет")
+                + " · Уведомления: " + (notif ? "да" : "нет")
+                + " · Чтение архива: " + (media ? "да" : "нет"));
+        accStatus.setText("Перехват кнопки: " + (isAccessibilityEnabled() ? "ВКЛ" : "ВЫКЛ"));
+        accStatus.setTextColor(isAccessibilityEnabled() ? 0xFF2E7D32 : 0xFFC62828);
+        if (Asr.unpacked(this)) {
+            long mb = Asr.unpackedBytes(this) / (1024 * 1024);
+            modelStatus.setText("Модель готова: " + mb + " МБ в памяти приложения");
+        } else {
+            modelStatus.setText("Модель ещё не распакована — сделается при первой расшифровке");
+        }
+    }
+
+    private String checklist() {
+        return "realme UI (Realme C75):\n"
+                + "1. Автозапуск — разрешить.\n"
+                + "2. Батарея — «Без ограничений».\n"
+                + "3. «Отображать на экране блокировки» — разрешить.\n"
+                + "4. «Всплывающие окна в фоне» — разрешить.\n"
+                + "5. Не выгружать приложение из «Недавних».\n\n"
+                + "Без этих пунктов система гасит службу кнопки и панель записи.";
+    }
+
+    private void askPermissions() {
+        java.util.ArrayList<String> need = new java.util.ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                need.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                need.add(Manifest.permission.READ_MEDIA_AUDIO);
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                need.add(Manifest.permission.READ_MEDIA_IMAGES);
+            }
+        } else if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        if (need.isEmpty()) {
+            toast("Все разрешения уже выданы");
+            refresh();
+            return;
+        }
+        requestPermissions(need.toArray(new String[0]), REQ_PERMS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refresh();
+    }
+
+    private void prepareModel() {
+        modelStatus.setText("Распаковка модели…");
+        new Thread(() -> {
+            try {
+                Asr.model(this);
+                runOnUiThread(this::refresh);
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    modelStatus.setText("Не удалось: " + e.getMessage());
+                    toast("Модель не распаковалась: " + e.getClass().getSimpleName());
+                });
+            }
+        }, "model-prepare").start();
+    }
+
+    private void requestIgnoreBattery() {
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            openAppSettings();
+        }
+    }
+
+    private void openAutostart() {
+        String[][] candidates = {
+                {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                {"com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"},
+                {"com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"},
+        };
+        for (String[] c : candidates) {
+            try {
+                Intent i = new Intent();
+                i.setComponent(new ComponentName(c[0], c[1]));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        toast("Откройте вручную: Настройки → Приложения → Ai-2sound → Автозапуск");
+        openAppSettings();
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            toast("Откройте настройки приложения вручную");
+        }
+    }
+
+    private boolean isAccessibilityEnabled() {
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null) {
+                return false;
+            }
+            String a = getPackageName() + "/" + KeyService.class.getName();
+            String b = getPackageName() + "/.KeyService";
+            return enabled.contains(a) || enabled.contains(b);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private void section(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(17);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(TEXT);
+        t.setPadding(0, dp(22), 0, dp(4));
+        root.addView(t);
+    }
+
+    private TextView hint(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(MUTED);
+        t.setPadding(0, dp(4), 0, dp(4));
+        return t;
+    }
+
+    private Button bigButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTextColor(TEXT);
+        b.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        lp.setMargins(0, dp(6), 0, 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button smallButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setTextColor(TEXT);
+        b.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 10));
+        b.setPadding(dp(10), 0, dp(10), 0);
+        return b;
+    }
+
+    private GradientDrawable roundBg(int fill, int stroke, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radius));
+        d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private int dp(float v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refresh();
+    }
+}

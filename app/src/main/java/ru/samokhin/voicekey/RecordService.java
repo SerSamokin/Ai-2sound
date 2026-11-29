@@ -64,6 +64,7 @@ public class RecordService extends Service {
     /** Время старта текущей записи (0 — записи нет) и путь последнего файла. */
     public static volatile String lastFolder = null;
     public static volatile String lastFile = null;
+    public static volatile String lastRel = null;
     public static final int NOTIF_STANDBY = 78;
 
     private static final String CHANNEL_RECORD = "voicekey_record";
@@ -106,9 +107,11 @@ public class RecordService extends Service {
         }
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         try {
-            String folder = SessionStore.begin(this);
-            String fileName = "voice_" + stamp + ".m4a";
+            String rel = SessionStore.begin(this);
+            String folder = SessionStore.folder(rel);
+            String fileName = SessionStore.AUDIO;
             startedAt = System.currentTimeMillis();
+            lastRel = rel;
             lastFolder = folder;
             lastFile = fileName;
             startForeground(NOTIF_ID, recordingNotification(folder, fileName));
@@ -169,10 +172,14 @@ public class RecordService extends Service {
         long ms = began > 0 ? System.currentTimeMillis() - began : 0L;
         String savedFolder = lastFolder;
         String savedFile = lastFile;
+        String savedRel = lastRel;
         cleanup(true);
-        SessionStore.end(this);
+        SessionStore.end(this, (int) (ms / 1000L));
+        if (savedRel != null) {
+            TranscribeService.startOne(this, savedRel);
+        }
         vibratePattern(0, 60, 90, 60);
-        savedNotification(savedFolder, savedFile, ms);
+        savedNotification(savedFolder, savedFile, ms, savedRel);
         toast("Запись сохранена" + (savedFolder == null ? "" : ": " + savedFolder));
     }
 
@@ -206,19 +213,21 @@ public class RecordService extends Service {
         }
         if (!keep) {
             // Короткая запись: убираем только её, фото и рисунок этой сессии не трогаем.
-            String session = SessionStore.activeName(this);
+            String rel = SessionStore.activeRel(this);
             boolean hasOther = false;
-            if (session != null) {
-                String audio = lastFile;
-                for (String[] f : SessionStore.files(this, session)) {
-                    if (!f[0].equals(audio) && !"meta.json".equals(f[0])) {
-                        hasOther = true;
-                        break;
+            if (rel != null) {
+                SessionStore.Session s = SessionStore.load(this, rel);
+                if (s != null) {
+                    for (SessionStore.Entry e : s.files) {
+                        if (!SessionStore.AUDIO.equals(e.name) && !SessionStore.META.equals(e.name)) {
+                            hasOther = true;
+                            break;
+                        }
                     }
                 }
             }
             if (hasOther) {
-                SessionStore.end(this);
+                SessionStore.end(this, 0);
             } else {
                 SessionStore.discard(this);
             }
@@ -315,8 +324,8 @@ public class RecordService extends Service {
                 .build();
     }
 
-    /** Уведомление после остановки: длительность, файл, папка. */
-    private void savedNotification(String folder, String file, long ms) {
+    /** Уведомление после остановки: длительность, файл, папка и переход в карточку. */
+    private void savedNotification(String folder, String file, long ms, String rel) {
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
             ensureRecordChannel(nm);
@@ -324,15 +333,20 @@ public class RecordService extends Service {
                 return;
             }
             String where = (folder == null ? "" : folder) + (file == null ? "" : file);
-            Notification n = new Notification.Builder(this, CHANNEL_RECORD)
+            Notification.Builder b = new Notification.Builder(this, CHANNEL_RECORD)
                     .setContentTitle("Запись сохранена")
                     .setContentText(duration(ms) + " · " + where)
                     .setStyle(new Notification.BigTextStyle().bigText(duration(ms) + "\n" + where))
                     .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                     .setOngoing(false)
-                    .setAutoCancel(true)
-                    .build();
-            nm.notify(NOTIF_SAVED, n);
+                    .setAutoCancel(true);
+            if (rel != null) {
+                Intent open = new Intent(this, EventActivity.class);
+                open.putExtra(EventActivity.EXTRA_REL, rel);
+                b.setContentIntent(PendingIntent.getActivity(this, 2, open,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+            nm.notify(NOTIF_SAVED, b.build());
         } catch (Exception ignored) {
         }
     }

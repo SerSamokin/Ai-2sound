@@ -5,3 +5,6 @@ signing/
 *.apk
 local.properties
 ci_build.log
+
+# Модель Vosk качается в CI, в репозиторий не кладём
+app/src/main/assets/vosk-model.zip

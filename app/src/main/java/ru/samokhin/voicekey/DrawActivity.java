@@ -106,23 +106,14 @@ public class DrawActivity extends Activity {
                 toast("Нечего сохранять");
                 return;
             }
-            String name = "draw_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".png";
-            ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            cv.put(MediaStore.Downloads.MIME_TYPE, "image/png");
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, SessionStore.current(this));
-            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-            if (uri == null) {
-                toast("Не удалось создать файл");
-                return;
-            }
-            OutputStream os = getContentResolver().openOutputStream(uri);
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
-            if (os != null) {
-                os.close();
-            }
+            String name = "sketch_"
+                    + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".png";
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, bos);
+            String rel = SessionStore.current(this);
+            SessionStore.writeFile(this, rel, name, "image/png", bos.toByteArray());
             SessionStore.refreshMeta(this);
-            toast("Сохранено: " + SessionStore.folder(SessionStore.activeName(this)) + name);
+            toast("Сохранено: " + SessionStore.folder(rel) + name);
         } catch (Exception e) {
             toast("Ошибка сохранения: " + e.getClass().getSimpleName());
         }

@@ -1,0 +1,547 @@
+package ru.samokhin.voicekey;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.InputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/** Карточка события: плеер, текст расшифровки, галерея, «Поделиться». */
+public class EventActivity extends Activity {
+
+    public static final String EXTRA_REL = "rel";
+
+    private static final int BG = 0xFFF4F5F7;
+    private static final int TEXT = 0xFF1B1B1F;
+    private static final int MUTED = 0xFF6B7280;
+    private static final int ACCENT = 0xFF2F6FED;
+
+    private String rel;
+    private SessionStore.Session session;
+
+    private LinearLayout root;
+    private TextView titleView;
+    private TextView infoView;
+    private TextView statusView;
+    private EditText textView;
+    private Button playButton;
+    private SeekBar seekBar;
+    private MediaPlayer player;
+    private boolean prepared = false;
+    private boolean galleryBuilt = false;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            updateProgress();
+            ui.postDelayed(this, 500);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        rel = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_REL);
+        if (rel == null) {
+            toast("Запись не найдена");
+            finish();
+            return;
+        }
+        buildUi();
+        load();
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(28));
+        scroll.addView(root);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = smallButton("‹ Назад");
+        back.setOnClickListener(v -> finish());
+        bar.addView(back);
+        Button share = smallButton("Поделиться");
+        share.setOnClickListener(v -> share());
+        LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        shareParams.setMargins(dp(8), 0, 0, 0);
+        bar.addView(share, shareParams);
+        Button delete = smallButton("Удалить");
+        delete.setOnClickListener(v -> confirmDelete());
+        LinearLayout.LayoutParams delParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        delParams.setMargins(dp(8), 0, 0, 0);
+        bar.addView(delete, delParams);
+        root.addView(bar);
+
+        titleView = new TextView(this);
+        titleView.setTextSize(22);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTextColor(TEXT);
+        titleView.setPadding(0, dp(14), 0, dp(4));
+        root.addView(titleView);
+
+        infoView = new TextView(this);
+        infoView.setTextSize(13);
+        infoView.setTextColor(MUTED);
+        root.addView(infoView);
+
+        // Плеер
+        LinearLayout playerBox = new LinearLayout(this);
+        playerBox.setOrientation(LinearLayout.HORIZONTAL);
+        playerBox.setGravity(Gravity.CENTER_VERTICAL);
+        playerBox.setPadding(0, dp(12), 0, 0);
+        playButton = new Button(this);
+        playButton.setText("▶");
+        playButton.setTextSize(18);
+        playButton.setAllCaps(false);
+        playButton.setOnClickListener(v -> togglePlay());
+        playerBox.addView(playButton);
+        seekBar = new SeekBar(this);
+        seekBar.setMax(1000);
+        playerBox.addView(seekBar, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(playerBox);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(12);
+        statusView.setTextColor(MUTED);
+        statusView.setPadding(0, dp(6), 0, dp(6));
+        root.addView(statusView);
+
+        textView = new EditText(this);
+        textView.setHint("Текст расшифровки");
+        textView.setTextSize(15);
+        textView.setTextColor(TEXT);
+        textView.setGravity(Gravity.TOP | Gravity.START);
+        textView.setMinLines(6);
+        textView.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        textView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tp.setMargins(0, dp(8), 0, 0);
+        root.addView(textView, tp);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        Button save = smallButton("Сохранить");
+        save.setOnClickListener(v -> saveEdit());
+        buttons.addView(save);
+        Button copy = smallButton("Копировать");
+        copy.setOnClickListener(v -> copyText());
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.setMargins(dp(8), 0, 0, 0);
+        buttons.addView(copy, cp);
+        Button again = smallButton("Расшифровать заново");
+        again.setOnClickListener(v -> retry());
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ap.setMargins(dp(8), 0, 0, 0);
+        buttons.addView(again, ap);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bp.setMargins(0, dp(10), 0, 0);
+        root.addView(buttons, bp);
+
+        setContentView(scroll);
+    }
+
+    private void load() {
+        new Thread(() -> {
+            SessionStore.Session s = SessionStore.load(this, rel);
+            String text = s == null ? "" : SessionStore.transcript(this, s);
+            runOnUiThread(() -> {
+                if (s == null) {
+                    toast("Запись не найдена в архиве");
+                    finish();
+                    return;
+                }
+                session = s;
+                bind(text);
+            });
+        }, "event-load").start();
+    }
+
+    private void bind(String text) {
+        titleView.setText(session.title != null && !session.title.trim().isEmpty()
+                ? session.title
+                : new SimpleDateFormat("d MMMM yyyy, HH:mm", new Locale("ru"))
+                .format(new Date(session.startedAt)));
+        infoView.setText(new SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", new Locale("ru"))
+                .format(new Date(session.startedAt))
+                + (session.durationSec > 0 ? "  ·  " + formatDuration(session.durationSec) : ""));
+        textView.setText(text == null ? "" : text);
+        statusView.setText(statusText());
+        buildGallery();
+        preparePlayer();
+    }
+
+    private String statusText() {
+        String st = session.transcriptStatus == null ? SessionStore.STATUS_NONE : session.transcriptStatus;
+        switch (st) {
+            case SessionStore.STATUS_DONE:
+                return "Расшифровка готова (офлайн)";
+            case SessionStore.STATUS_PENDING:
+                return "Расшифровка ожидает…";
+            case SessionStore.STATUS_FAILED:
+                return "Расшифровка не удалась — нажмите «Расшифровать заново»";
+            default:
+                return "Аудио нет";
+        }
+    }
+
+    private void buildGallery() {
+        List<SessionStore.Entry> images = session.images();
+        if (images.isEmpty() || galleryBuilt) {
+            return;
+        }
+        galleryBuilt = true;
+        TextView header = new TextView(this);
+        header.setText("Вложения (" + images.size() + ")");
+        header.setTextSize(13);
+        header.setTextColor(MUTED);
+        header.setPadding(0, dp(14), 0, dp(6));
+        root.addView(header);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        for (SessionStore.Entry e : images) {
+            ImageView view = new ImageView(this);
+            view.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            view.setBackground(roundBg(0xFFE5E7EB, 0xFFE5E7EB, 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(110), dp(110));
+            lp.setMargins(0, 0, dp(8), 0);
+            view.setLayoutParams(lp);
+            strip.addView(view);
+            loadThumb(e.uri, view);
+            view.setOnClickListener(v -> showFull(e.uri));
+        }
+        scroll.addView(strip);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sp.setMargins(0, dp(2), 0, 0);
+        root.addView(scroll, sp);
+    }
+
+    private void loadThumb(Uri uri, ImageView view) {
+        new Thread(() -> {
+            Bitmap bmp = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 3;
+                bmp = BitmapFactory.decodeStream(in, null, o);
+            } catch (Exception ignored) {
+            }
+            Bitmap result = bmp;
+            runOnUiThread(() -> {
+                if (result != null) {
+                    view.setImageBitmap(result);
+                }
+            });
+        }, "thumb").start();
+    }
+
+    private void showFull(Uri uri) {
+        new Thread(() -> {
+            Bitmap bmp = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in);
+            } catch (Exception ignored) {
+            }
+            Bitmap result = bmp;
+            runOnUiThread(() -> {
+                if (result == null) {
+                    toast("Не удалось открыть снимок");
+                    return;
+                }
+                Dialog d = new Dialog(this);
+                d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+                FrameLayout frame = new FrameLayout(this);
+                frame.setBackgroundColor(Color.BLACK);
+                ImageView image = new ImageView(this);
+                image.setImageBitmap(result);
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                frame.addView(image, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                frame.setOnClickListener(v -> d.dismiss());
+                d.setContentView(frame);
+                if (d.getWindow() != null) {
+                    d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+                    d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT);
+                }
+                d.show();
+            });
+        }, "full-image").start();
+    }
+
+    // ------------------------------------------------------------- плеер
+
+    private void preparePlayer() {
+        SessionStore.Entry audio = session.audio();
+        if (audio == null) {
+            playButton.setEnabled(false);
+            playButton.setText("—");
+            seekBar.setEnabled(false);
+            return;
+        }
+        releasePlayer();
+        try {
+            player = new MediaPlayer();
+            player.setDataSource(this, audio.uri);
+            player.setOnPreparedListener(mp -> {
+                prepared = true;
+                playButton.setEnabled(true);
+                seekBar.setEnabled(true);
+            });
+            player.setOnCompletionListener(mp -> {
+                playButton.setText("▶");
+                updateProgress();
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            prepared = false;
+            playButton.setEnabled(false);
+            toast("Аудио недоступно");
+            return;
+        }
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && prepared && player != null) {
+                    try {
+                        player.seekTo((int) (player.getDuration() * progress / 1000.0));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+            }
+        });
+    }
+
+    private void togglePlay() {
+        if (player == null || !prepared) {
+            return;
+        }
+        try {
+            if (player.isPlaying()) {
+                player.pause();
+                playButton.setText("▶");
+                ui.removeCallbacks(ticker);
+            } else {
+                player.start();
+                playButton.setText("⏸");
+                ui.post(ticker);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void updateProgress() {
+        if (player == null || !prepared) {
+            return;
+        }
+        try {
+            int dur = player.getDuration();
+            int pos = player.getCurrentPosition();
+            if (dur > 0) {
+                seekBar.setProgress((int) (pos * 1000L / dur));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releasePlayer() {
+        ui.removeCallbacks(ticker);
+        if (player != null) {
+            try {
+                player.stop();
+            } catch (Exception ignored) {
+            }
+            player.release();
+        }
+        player = null;
+        prepared = false;
+    }
+
+    // ------------------------------------------------------------ действия
+
+    private void saveEdit() {
+        String text = textView.getText().toString().trim();
+        new Thread(() -> {
+            SessionStore.saveEditedTranscript(this, rel, text);
+            runOnUiThread(() -> {
+                toast("Текст сохранён");
+                load();
+            });
+        }, "save-edit").start();
+    }
+
+    private void copyText() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("Ai-2sound", textView.getText().toString()));
+            toast("Текст скопирован");
+        }
+    }
+
+    private void retry() {
+        if (session == null || !session.hasAudio()) {
+            toast("В записи нет аудио");
+            return;
+        }
+        TranscribeService.startOne(this, rel);
+        statusView.setText("Расшифровка запущена…");
+        ui.postDelayed(this::load, 6000);
+    }
+
+    private void share() {
+        String text = textView.getText().toString().trim();
+        List<SessionStore.Entry> images = session == null
+                ? new java.util.ArrayList<SessionStore.Entry>() : session.images();
+        try {
+            if (!images.isEmpty()) {
+                java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+                for (SessionStore.Entry e : images) {
+                    uris.add(e.uri);
+                }
+                Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                i.setType("image/*");
+                i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                i.putExtra(Intent.EXTRA_TEXT, text);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(i, "Поделиться"));
+            } else {
+                Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_SUBJECT, titleView.getText().toString());
+                i.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(i, "Поделиться"));
+            }
+        } catch (Exception e) {
+            toast("Не удалось поделиться");
+        }
+    }
+
+    private void confirmDelete() {
+        new AlertDialog.Builder(this)
+                .setTitle("Удалить запись?")
+                .setMessage("Аудио, фото и текст будут удалены с телефона без возможности восстановления.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Удалить", (d, w) -> {
+                    String target = rel;
+                    new Thread(() -> {
+                        SessionStore.deleteSession(this, target);
+                        runOnUiThread(() -> {
+                            toast("Запись удалена");
+                            finish();
+                        });
+                    }, "delete").start();
+                })
+                .show();
+    }
+
+    private String formatDuration(int sec) {
+        if (sec >= 3600) {
+            return String.format(Locale.US, "%d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60);
+        }
+        return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
+    }
+
+    private Button smallButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setTextColor(TEXT);
+        b.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 10));
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setMinHeight(dp(40));
+        return b;
+    }
+
+    private GradientDrawable roundBg(int fill, int stroke, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radius));
+        d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private int dp(float v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(ticker);
+        if (player != null) {
+            try {
+                if (player.isPlaying()) {
+                    player.pause();
+                    playButton.setText("▶");
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        releasePlayer();
+        ui.removeCallbacksAndMessages(null);
+    }
+}

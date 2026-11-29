@@ -1,394 +1,358 @@
 package ru.samokhin.voicekey;
 
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.MediaStore;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Одна встреча — одна папка: Download/hermes-inbox/session_ГГГГММДД_ЧЧММСС/.
- * Аудио, фото и рисунок с холста складываются в неё же.
- * meta.json пишется при закрытии сессии: время, устройство, версия, список файлов.
+ * Локальный архив записей (v1.0-local), без сервера.
+ *
+ * Одна встреча — одна папка:
+ *   Download/Ai2sound-Archive/ГГГГ-ММ/session_ГГГГММДД_ЧЧММСС/
+ * Внутри: audio.m4a, photo_*.jpg, sketch_*.png, transcript.txt, meta.json.
+ *
+ * meta.json: id, timestamp, durationSec, title, transcriptStatus, files,
+ * category, tags, summary (последние три зарезервированы под будущую аналитику).
  */
 public final class SessionStore {
 
-    public static final String ROOT = "Download/hermes-inbox";
+    public static final String ROOT = "Download/Ai2sound-Archive";
+    /** Корень архива предыдущих версий — переносится один раз. */
+    public static final String LEGACY_ROOT = "Download/hermes-inbox";
+
+    public static final String AUDIO = "audio.m4a";
+    public static final String META = "meta.json";
+    public static final String TRANSCRIPT = "transcript.txt";
+
+    public static final String STATUS_PENDING = "pending";
+    public static final String STATUS_DONE = "done";
+    public static final String STATUS_FAILED = "failed";
+    public static final String STATUS_NONE = "none";
+
     private static final String PREFS = "sessions";
-    private static final String KEY_ACTIVE = "active_session";
+    private static final String KEY_ACTIVE = "active_rel";
     private static final String KEY_STARTED = "active_started";
-    private static final String KEY_IDEMP = "active_idempotency";
     private static final String KEY_STOPPED = "stopped_at";
+    private static final String KEY_MIGRATED = "legacy_migrated_v1";
     /** Сколько после «Стоп» фото и холст ещё попадают в ту же встречу. */
     private static final long GRACE_MS = 10 * 60 * 1000L;
 
     private SessionStore() {
     }
 
-    /** Начать новую сессию (вызывается при старте записи). */
+    /** Один файл в архиве. */
+    public static final class Entry {
+        public final String name;
+        public final Uri uri;
+        public final long size;
+
+        Entry(String name, Uri uri, long size) {
+            this.name = name;
+            this.uri = uri;
+            this.size = size;
+        }
+    }
+
+    /** Одна запись архива. */
+    public static final class Session {
+        public String rel;          // "2026-11/session_20261129_183000"
+        public String name;         // "session_20261129_183000"
+        public String month;        // "2026-11"
+        public long startedAt;
+        public int durationSec;
+        public String title = "";
+        public String transcriptStatus = STATUS_NONE;
+        public String category = "";
+        public String tags = "";
+        public String summary = "";
+        public final List<Entry> files = new ArrayList<>();
+        private String transcript;
+
+        public boolean hasAudio() {
+            for (Entry e : files) {
+                if (AUDIO.equals(e.name)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public Entry audio() {
+            for (Entry e : files) {
+                if (AUDIO.equals(e.name)) {
+                    return e;
+                }
+            }
+            return null;
+        }
+
+        public List<Entry> images() {
+            List<Entry> out = new ArrayList<>();
+            for (Entry e : files) {
+                String lower = e.name.toLowerCase(Locale.US);
+                if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                        || lower.endsWith(".png") || lower.endsWith(".webp")) {
+                    out.add(e);
+                }
+            }
+            return out;
+        }
+
+        /** Когда запись была: из meta, иначе из имени папки. */
+        public String dateKey() {
+            return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(startedAt));
+        }
+    }
+
+    // ---------------------------------------------------------------- сессии
+
+    /** Начать запись: новая папка сессии текущего месяца. */
     public static synchronized String begin(Context ctx) {
-        String name = "session_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        long now = System.currentTimeMillis();
+        String rel = relFor(now);
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_ACTIVE, name)
-                .putLong(KEY_STARTED, System.currentTimeMillis())
-                .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
+                .putString(KEY_ACTIVE, rel)
+                .putLong(KEY_STARTED, now)
                 .remove(KEY_STOPPED)
                 .apply();
-        return folder(name);
+        ensureDir(ctx, rel);
+        return rel;
     }
 
     /** Папка для фото и холста: текущая запись, иначе — новая сессия. */
     public static synchronized String current(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String name = p.getString(KEY_ACTIVE, null);
+        String rel = p.getString(KEY_ACTIVE, null);
         long stopped = p.getLong(KEY_STOPPED, 0L);
-        if (name != null && !name.isEmpty() && stopped > 0
+        if (rel != null && !rel.isEmpty() && stopped > 0
                 && System.currentTimeMillis() - stopped > GRACE_MS) {
-            // grace-период истёк: встреча закрыта окончательно
-            p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
-            name = null;
-            stopped = 0L;
+            p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_STOPPED).apply();
+            rel = null;
         }
-        if (name == null || name.isEmpty()) {
-            name = "session_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        if (rel == null || rel.isEmpty()) {
+            long now = System.currentTimeMillis();
+            rel = relFor(now);
             p.edit()
-                    .putString(KEY_ACTIVE, name)
-                    .putLong(KEY_STARTED, System.currentTimeMillis())
-                    .putString(KEY_IDEMP, java.util.UUID.randomUUID().toString())
+                    .putString(KEY_ACTIVE, rel)
+                    .putLong(KEY_STARTED, now)
                     .remove(KEY_STOPPED)
                     .apply();
         }
-        return folder(name);
+        ensureDir(ctx, rel);
+        return rel;
     }
 
-    public static synchronized String activeName(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACTIVE, null);
+    public static synchronized String activeRel(Context ctx) {
+        String rel = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACTIVE, null);
+        if (rel == null || rel.isEmpty()) {
+            return null;
+        }
+        long stopped = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STOPPED, 0L);
+        if (stopped > 0 && System.currentTimeMillis() - stopped > GRACE_MS) {
+            return null;
+        }
+        return rel;
     }
 
-    public static String folder(String name) {
-        return ROOT + "/" + name + "/";
-    }
-
-    /** Закрыть сессию: записать meta.json и оставить grace-период для фото/холста. */
-    public static synchronized void end(Context ctx) {
+    /** Закрыть сессию: записать meta.json, оставить grace-период для фото/холста. */
+    public static synchronized void end(Context ctx, int durationSec) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String name = p.getString(KEY_ACTIVE, null);
+        String rel = p.getString(KEY_ACTIVE, null);
         long started = p.getLong(KEY_STARTED, 0L);
-        if (name != null && !name.isEmpty()) {
-            long closed = System.currentTimeMillis();
-            writeMeta(ctx, name, started, closed);
-            // KEY_ACTIVE и KEY_IDEMP живут ещё GRACE_MS: фото после «Стоп» — та же встреча
-            p.edit().putLong(KEY_STOPPED, closed).apply();
+        String stoppedRel = p.getString("last_rel", null);
+        if (rel == null || rel.isEmpty()) {
+            rel = stoppedRel;
+        }
+        if (rel == null || rel.isEmpty()) {
             return;
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
+        Map<String, Object[]> files = scanFilesIn(ctx, rel);
+        String status = files.containsKey(AUDIO) ? STATUS_PENDING : STATUS_NONE;
+        writeMeta(ctx, rel, started, durationSec, status, null);
+        p.edit().putLong(KEY_STOPPED, System.currentTimeMillis())
+                .putString("last_rel", rel)
+                .apply();
     }
 
     /** Отменить сессию: удалить её файлы и снять отметку «активная». */
     public static synchronized void discard(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String name = p.getString(KEY_ACTIVE, null);
-        if (name != null && !name.isEmpty()) {
-            Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        String rel = p.getString(KEY_ACTIVE, null);
+        if (rel != null && !rel.isEmpty()) {
+            deleteSession(ctx, rel);
+        }
+        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_STOPPED).apply();
+    }
+
+    /** Обновить meta.json (после фото или рисунка). */
+    public static synchronized void refreshMeta(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String rel = p.getString(KEY_ACTIVE, null);
+        if (rel == null || rel.isEmpty()) {
+            return;
+        }
+        long started = p.getLong(KEY_STARTED, 0L);
+        JSONObject old = readMetaObject(ctx, rel);
+        String status = old == null ? STATUS_NONE
+                : old.optString("transcriptStatus", STATUS_NONE);
+        if (STATUS_PENDING.equals(status)) {
+            // файлы поменялись, но аудио уже ждёт расшифровки — статус не сбрасываем
+            status = STATUS_PENDING;
+        }
+        writeMeta(ctx, rel, started, 0, status, old);
+    }
+
+    public static String folder(String rel) {
+        return ROOT + "/" + rel + "/";
+    }
+
+    /** Относительный путь сессии: "ГГГГ-ММ/session_ГГГГММДД_ЧЧММСС". */
+    private static String relFor(long ms) {
+        Date d = new Date(ms);
+        return new SimpleDateFormat("yyyy-MM", Locale.US).format(d)
+                + "/session_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(d);
+    }
+
+    /** Все сессии архива, новые первыми. */
+    public static List<Session> list(Context ctx) {
+        Map<String, List<Entry>> byRel = scanAll(ctx);
+        List<Session> out = new ArrayList<>();
+        for (Map.Entry<String, List<Entry>> e : byRel.entrySet()) {
+            Session s = build(ctx, e.getKey(), e.getValue());
+            if (s != null) {
+                out.add(s);
+            }
+        }
+        Collections.sort(out, (a, b) -> Long.compare(b.startedAt, a.startedAt));
+        return out;
+    }
+
+    /** Одна сессия по относительному пути (null, если папки нет). */
+    public static Session load(Context ctx, String rel) {
+        Map<String, Object[]> files = scanFilesIn(ctx, rel);
+        if (files.isEmpty()) {
+            return null;
+        }
+        List<Entry> entries = new ArrayList<>();
+        for (Map.Entry<String, Object[]> f : files.entrySet()) {
+            entries.add(new Entry(f.getKey(), (Uri) f.getValue()[0], (Long) f.getValue()[1]));
+        }
+        return build(ctx, rel, entries);
+    }
+
+    /** Прочитать transcript.txt сессии ("" если ещё нет). */
+    public static String transcript(Context ctx, Session s) {
+        if (s == null) {
+            return "";
+        }
+        if (s.transcript != null) {
+            return s.transcript;
+        }
+        String text = readText(ctx, s.rel, TRANSCRIPT);
+        s.transcript = text == null ? "" : text;
+        return s.transcript;
+    }
+
+    public static String readText(Context ctx, String rel, String name) {
+        Map<String, Object[]> files = scanFilesIn(ctx, rel);
+        Object[] f = files.get(name);
+        if (f == null) {
+            return null;
+        }
+        try (InputStream in = ctx.getContentResolver().openInputStream((Uri) f[0])) {
+            if (in == null) {
+                return null;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Записать transcript.txt и обновить статус в meta.json. */
+    public static void saveTranscript(Context ctx, String rel, String text, String status) {
+        writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject old = readMetaObject(ctx, rel);
+        long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
+        int duration = old == null ? 0 : old.optInt("durationSec", 0);
+        writeMeta(ctx, rel, started, duration, status, old);
+    }
+
+    /** Сохранить правку текста из карточки события. */
+    public static void saveEditedTranscript(Context ctx, String rel, String text) {
+        writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject old = readMetaObject(ctx, rel);
+        if (old != null && STATUS_DONE.equals(old.optString("transcriptStatus", ""))) {
+            return; // статус уже done, meta не трогаем
+        }
+        long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
+        int duration = old == null ? 0 : old.optInt("durationSec", 0);
+        writeMeta(ctx, rel, started, duration,
+                text.trim().isEmpty() ? STATUS_NONE : STATUS_DONE, old);
+    }
+
+    /** Переименовать/задать заголовок записи. */
+    public static void setTitle(Context ctx, String rel, String title) {
+        JSONObject old = readMetaObject(ctx, rel);
+        long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
+        int duration = old == null ? 0 : old.optInt("durationSec", 0);
+        String status = old == null ? STATUS_NONE : old.optString("transcriptStatus", STATUS_NONE);
+        writeMeta(ctx, rel, started, duration, status, old, title);
+    }
+
+    /** Удалить папку сессии целиком. */
+    public static void deleteSession(Context ctx, String rel) {
+        for (Object[] f : scanFilesIn(ctx, rel).values()) {
             try {
-                ctx.getContentResolver().delete(
-                        base,
-                        MediaStore.Downloads.RELATIVE_PATH + "=?",
-                        new String[]{folder(name)});
+                ctx.getContentResolver().delete((Uri) f[0], null, null);
             } catch (Exception ignored) {
             }
         }
-        p.edit().remove(KEY_ACTIVE).remove(KEY_STARTED).remove(KEY_IDEMP).remove(KEY_STOPPED).apply();
     }
 
-    /** Обновить meta.json, если сессия ещё открыта (после фото или рисунка). */
-    public static synchronized void refreshMeta(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String name = p.getString(KEY_ACTIVE, null);
-        if (name != null && !name.isEmpty()) {
-            writeMeta(ctx, name, p.getLong(KEY_STARTED, 0L), p.getLong(KEY_STOPPED, 0L));
-        }
-    }
-
-    /** Имена всех сессий в Download/hermes-inbox (по папкам). */
-    public static List<String> sessions(Context ctx) {
-        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
-        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
-        try (Cursor c = ctx.getContentResolver().query(
-                base,
-                new String[]{MediaStore.Downloads.RELATIVE_PATH},
-                MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
-                new String[]{ROOT + "/session_%"},
-                null)) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    String rel = c.getString(0);
-                    if (rel == null) {
-                        continue;
-                    }
-                    for (String part : rel.split("/")) {
-                        if (part.startsWith("session_")) {
-                            names.add(part);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        List<String> out = new ArrayList<>(names);
-        java.util.Collections.sort(out);
-        return out;
-    }
-
-    /** Файлы сессии с доступными URI: имя, uri, размер. */
-    public static List<Object[]> fileEntries(Context ctx, String name) {
-        List<Object[]> out = new ArrayList<>();
-        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
-        try (Cursor c = ctx.getContentResolver().query(
-                base,
-                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE},
-                MediaStore.Downloads.RELATIVE_PATH + "=?",
-                new String[]{folder(name)},
-                MediaStore.Downloads.DISPLAY_NAME + " ASC")) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    long id = c.getLong(0);
-                    String display = c.getString(1);
-                    long size = c.getLong(2);
-                    Uri uri = android.content.ContentUris.withAppendedId(base, id);
-                    out.add(new Object[]{display, uri, size});
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return out;
-    }
-
-    /** Удалить папку сессии целиком (после успешной отправки на VPS). */
-    public static void deleteSession(Context ctx, String name) {
-        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
-        try {
-            ctx.getContentResolver().delete(base,
-                    MediaStore.Downloads.RELATIVE_PATH + "=?",
-                    new String[]{folder(name)});
-        } catch (Exception ignored) {
-        }
-        UploadConfig.clearStatus(ctx, name);
-    }
-
-    /** Файлы сессии: имя и размер. */
-    public static List<String[]> files(Context ctx, String name) {
-        List<String[]> out = new ArrayList<>();
-        Uri base = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
-        String[] cols = {MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE};
-        try (Cursor c = ctx.getContentResolver().query(
-                base, cols,
-                MediaStore.Downloads.RELATIVE_PATH + "=?",
-                new String[]{folder(name)},
-                MediaStore.Downloads.DISPLAY_NAME + " ASC")) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    out.add(new String[]{c.getString(0), String.valueOf(c.getLong(1))});
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return out;
-    }
-
-    /**
-     * Однократная миграция старых сессий: плоские voice_*.m4a в корне inbox
-     * раскладываются по папкам session_*, а папкам без meta.json он дописывается.
-     * Иначе сессии v0.4–0.6 навсегда остаются вне очереди отправки.
-     */
-    public static synchronized void migrateLegacyIfNeeded(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        if (p.getBoolean("legacy_migrated", false)) {
-            return;
-        }
-        boolean clean = migrateLegacy(ctx);
-        // Флаг только если плоский корень действительно опустел: иначе повторим в следующий раз.
-        p.edit().putBoolean("legacy_migrated", clean).commit();
-    }
-
-    /** @return true, если в корне inbox не осталось неразобранных аудиофайлов. */
-    private static boolean migrateLegacy(Context ctx) {
-        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-        try (Cursor c = ctx.getContentResolver().query(
-                base,
-                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.DATE_ADDED},
-                MediaStore.Downloads.RELATIVE_PATH + "=?",
-                new String[]{ROOT + "/"},
-                null)) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    long id = c.getLong(0);
-                    String name = c.getString(1);
-                    long added = c.getLong(2);
-                    if (name == null) {
-                        continue;
-                    }
-                    String lower = name.toLowerCase();
-                    if (!lower.endsWith(".m4a") && !lower.endsWith(".mp4") && !lower.endsWith(".wav")) {
-                        continue; // фото/холст без аудио отправлять нечего
-                    }
-                    String session = "session_" + legacyStamp(name, added);
-                    ContentValues cv = new ContentValues();
-                    cv.put(MediaStore.Downloads.RELATIVE_PATH, folder(session));
-                    try {
-                        ctx.getContentResolver().update(
-                                android.content.ContentUris.withAppendedId(base, id), cv, null, null);
-                        // Свой UUID на каждую сессию: общий ключ склеил бы их на сервере и
-                        // после первого 2xx удалил бы остальные файлы с телефона.
-                        writeMeta(ctx, session, added * 1000L, added * 1000L,
-                                java.util.UUID.randomUUID().toString());
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-
-        // Папки session_* без meta.json (созданы в 0.7) — дописываем метаданные.
-        String active = activeName(ctx);
-        for (String s : sessions(ctx)) {
-            if (s != null && s.equals(active)) {
-                continue; // запись идёт прямо сейчас — meta.json напишет end()
-            }
-            boolean hasMeta = false;
-            for (String[] f : files(ctx, s)) {
-                if ("meta.json".equals(f[0])) {
-                    hasMeta = true;
-                    break;
-                }
-            }
-            if (!hasMeta) {
-                long started = stampOf(s);
-                writeMeta(ctx, s, started, System.currentTimeMillis(),
-                        java.util.UUID.randomUUID().toString());
-            }
-        }
-        return countFlatAudio(ctx) == 0;
-    }
-
-    /** Сколько аудиофайлов осталось в корне inbox (не в папках session_*). */
-    private static int countFlatAudio(Context ctx) {
-        int n = 0;
-        try (Cursor c = ctx.getContentResolver().query(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                new String[]{MediaStore.Downloads.DISPLAY_NAME},
-                MediaStore.Downloads.RELATIVE_PATH + "=?",
-                new String[]{ROOT + "/"},
-                null)) {
-            if (c != null) {
-                while (c.moveToNext()) {
-                    String name = c.getString(0);
-                    if (name == null) {
-                        continue;
-                    }
-                    String lower = name.toLowerCase();
-                    if (lower.endsWith(".m4a") || lower.endsWith(".mp4") || lower.endsWith(".wav")) {
-                        n++;
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return n;
-    }
-
-    /** Время начала из имени session_ГГГГММДД_ЧЧММСС. */
-    private static long stampOf(String sessionName) {
-        try {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("(\\d{8}_\\d{6})").matcher(sessionName);
-            if (m.find()) {
-                return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-                        .parse(m.group(1)).getTime();
-            }
-        } catch (Exception ignored) {
-        }
-        return System.currentTimeMillis();
-    }
-
-    /** Имя из voice_ГГГГММДД_ЧЧММСС.m4a, иначе — из времени добавления файла. */
-    private static String legacyStamp(String name, long addedSeconds) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(\\d{8}_\\d{6})").matcher(name);
-        if (m.find()) {
-            return m.group(1);
-        }
-        return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-                .format(new Date(addedSeconds > 0 ? addedSeconds * 1000L : System.currentTimeMillis()));
-    }
-
-    private static void writeMeta(Context ctx, String name, long started, long closed) {
-        writeMeta(ctx, name, started, closed, null);
-    }
-
-    private static void writeMeta(Context ctx, String name, long started, long closed, String idempotency) {
-        try {
-            JSONObject meta = new JSONObject();
-            meta.put("session", name);
-            meta.put("started_at", iso(started));
-            if (closed > 0) {
-                meta.put("closed_at", iso(closed));
-            }
-            meta.put("app", "Ai-2sound " + version(ctx));
-            meta.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
-            meta.put("idempotency_key",
-                    (idempotency == null || idempotency.isEmpty()) ? idempotencyKey(ctx) : idempotency);
-            JSONArray arr = new JSONArray();
-            for (String[] f : files(ctx, name)) {
-                if ("meta.json".equals(f[0])) {
-                    continue; // сам файл метаданных в список не включаем
-                }
-                JSONObject item = new JSONObject();
-                item.put("name", f[0]);
-                item.put("bytes", Long.parseLong(f[1]));
-                arr.put(item);
-            }
-            meta.put("files", arr);
-            writeFile(ctx, name, "meta.json", "application/json", meta.toString(2).getBytes("UTF-8"));
-        } catch (Exception ignored) {
-        }
-    }
-
-    /** Idempotency-Key сессии: один и тот же при всех повторах отправки на VPS. */
-    public static synchronized String idempotencyKey(Context ctx) {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String key = p.getString(KEY_IDEMP, null);
-        if (key == null || key.isEmpty()) {
-            key = java.util.UUID.randomUUID().toString();
-            p.edit().putString(KEY_IDEMP, key).apply();
-        }
-        return key;
-    }
+    // ------------------------------------------------------- файлы и запись
 
     /** Записать файл в папку сессии, заменив прежнюю версию с тем же именем. */
-    public static void writeFile(Context ctx, String name, String fileName, String mime, byte[] data) {
+    public static void writeFile(Context ctx, String rel, String fileName, String mime, byte[] data) {
         Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         try (Cursor c = ctx.getContentResolver().query(
                 base, new String[]{MediaStore.Downloads._ID},
                 MediaStore.Downloads.RELATIVE_PATH + "=? AND " + MediaStore.Downloads.DISPLAY_NAME + "=?",
-                new String[]{folder(name), fileName},
+                new String[]{folder(rel), fileName},
                 null)) {
             if (c != null && c.moveToNext()) {
-                Uri old = android.content.ContentUris.withAppendedId(base, c.getLong(0));
                 try {
-                    ctx.getContentResolver().delete(old, null, null);
+                    ctx.getContentResolver().delete(
+                            ContentUris.withAppendedId(base, c.getLong(0)), null, null);
                 } catch (Exception ignored) {
                 }
             }
@@ -397,28 +361,346 @@ public final class SessionStore {
         ContentValues cv = new ContentValues();
         cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
         cv.put(MediaStore.Downloads.MIME_TYPE, mime);
-        cv.put(MediaStore.Downloads.RELATIVE_PATH, folder(name));
+        cv.put(MediaStore.Downloads.RELATIVE_PATH, folder(rel));
         Uri uri = ctx.getContentResolver().insert(base, cv);
         if (uri == null) {
+            Log.w("SessionStore", "не удалось создать файл " + fileName);
             return;
         }
         try (OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
             if (os != null) {
                 os.write(data);
             }
+        } catch (Exception e) {
+            Log.w("SessionStore", "ошибка записи " + fileName + ": " + e);
+        }
+    }
+
+    /** Создать (пустую) папку сессии — вставкой служебного файла. */
+    private static void ensureDir(Context ctx, String rel) {
+        if (!scanFilesIn(ctx, rel).isEmpty()) {
+            return;
+        }
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.Downloads.DISPLAY_NAME, ".nomedia");
+        cv.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+        cv.put(MediaStore.Downloads.RELATIVE_PATH, folder(rel));
+        try {
+            ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
         } catch (Exception ignored) {
+        }
+    }
+
+    // ---------------------------------------------------------------- meta
+
+    private static JSONObject readMetaObject(Context ctx, String rel) {
+        String text = readText(ctx, rel, META);
+        if (text == null || text.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return new JSONObject(text);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void writeMeta(Context ctx, String rel, long started, int durationSec,
+                                  String status, JSONObject old) {
+        writeMeta(ctx, rel, started, durationSec, status, old, null);
+    }
+
+    private static void writeMeta(Context ctx, String rel, long started, int durationSec,
+                                  String status, JSONObject old, String titleOverride) {
+        try {
+            Map<String, Object[]> files = scanFilesIn(ctx, rel);
+            JSONObject meta = new JSONObject();
+            meta.put("id", old == null ? java.util.UUID.randomUUID().toString()
+                    : old.optString("id", java.util.UUID.randomUUID().toString()));
+            meta.put("session", nameOf(rel));
+            meta.put("timestamp", iso(started > 0 ? started : stampOf(rel)));
+            meta.put("durationSec", durationSec > 0 ? durationSec : (old == null ? 0 : old.optInt("durationSec", 0)));
+            String title = titleOverride;
+            if (title == null) {
+                title = old == null ? "" : old.optString("title", "");
+            }
+            meta.put("title", title);
+            meta.put("transcriptStatus", status == null ? STATUS_NONE : status);
+            JSONArray arr = new JSONArray();
+            for (String fileName : files.keySet()) {
+                if (META.equals(fileName)) {
+                    continue;
+                }
+                if (fileName.startsWith(".")) {
+                    continue;
+                }
+                JSONObject item = new JSONObject();
+                item.put("name", fileName);
+                item.put("bytes", files.get(fileName)[1]);
+                arr.put(item);
+            }
+            meta.put("files", arr);
+            meta.put("category", old == null ? "" : old.optString("category", ""));
+            meta.put("tags", old == null ? new JSONArray() : old.optJSONArray("tags"));
+            meta.put("summary", old == null ? "" : old.optString("summary", ""));
+            meta.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+            writeFile(ctx, rel, META, "application/json",
+                    meta.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.w("SessionStore", "meta.json: " + e);
+        }
+    }
+
+    // ------------------------------------------------------------ миграция
+
+    /**
+     * Однократный перенос старых сессий Download/hermes-inbox в новый архив.
+     * Копируем файлы (не перемещаем) — старый каталог остаётся нетронутым.
+     */
+    public static synchronized void migrateLegacyIfNeeded(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (p.getBoolean(KEY_MIGRATED, false)) {
+            return;
+        }
+        boolean clean = migrateLegacy(ctx);
+        p.edit().putBoolean(KEY_MIGRATED, clean).apply();
+    }
+
+    private static boolean migrateLegacy(Context ctx) {
+        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Map<String, List<Entry>> legacy = new LinkedHashMap<>();
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
+                        MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.SIZE},
+                MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
+                new String[]{LEGACY_ROOT + "%"},
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    String relPath = c.getString(2);
+                    long size = c.getLong(3);
+                    if (name == null || relPath == null) {
+                        continue;
+                    }
+                    String sub = relPath.startsWith(LEGACY_ROOT)
+                            ? relPath.substring(LEGACY_ROOT.length()) : relPath;
+                    for (String part : sub.split("/")) {
+                        if (part.startsWith("session_")) {
+                            legacy.computeIfAbsent(part, k -> new ArrayList<>())
+                                    .add(new Entry(name,
+                                            ContentUris.withAppendedId(base, id), size));
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        if (legacy.isEmpty()) {
+            return true;
+        }
+        boolean ok = true;
+        for (Map.Entry<String, List<Entry>> e : legacy.entrySet()) {
+            long stamp = stampOf(e.getKey());
+            String rel = new SimpleDateFormat("yyyy-MM", Locale.US).format(new Date(stamp))
+                    + "/" + e.getKey();
+            try {
+                if (!scanFilesIn(ctx, rel).isEmpty()) {
+                    continue; // уже перенесена
+                }
+                for (Entry f : e.getValue()) {
+                    String target = f.name;
+                    if ("voice_".length() > 0 && target.startsWith("voice_")) {
+                        target = AUDIO;
+                    } else if (target.startsWith("draw_")) {
+                        target = "sketch_" + target.substring(5);
+                    }
+                    byte[] data = readAll(ctx, f.uri);
+                    if (data != null) {
+                        writeFile(ctx, rel, target, mimeOf(target), data);
+                    }
+                }
+                writeMeta(ctx, rel, stamp, 0, STATUS_PENDING, null);
+            } catch (Exception ex) {
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
+    private static byte[] readAll(Context ctx, Uri uri) {
+        try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                return null;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String mimeOf(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) {
+            return "audio/mp4";
+        }
+        if (lower.endsWith(".png")) {
+            return "image/png";
+        }
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+            return "image/jpeg";
+        }
+        return "application/octet-stream";
+    }
+
+    // ---------------------------------------------------------------- скан
+
+    /** Все файлы под корнем архива, сгруппированные по папке сессии. */
+    private static Map<String, List<Entry>> scanAll(Context ctx) {
+        Map<String, List<Entry>> out = new LinkedHashMap<>();
+        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
+                        MediaStore.Downloads.RELATIVE_PATH, MediaStore.Downloads.SIZE},
+                MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
+                new String[]{ROOT + "/%"},
+                null)) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    String relPath = c.getString(2);
+                    long size = c.getLong(3);
+                    if (name == null || relPath == null) {
+                        continue;
+                    }
+                    String rel = relOf(relPath);
+                    if (rel == null) {
+                        continue;
+                    }
+                    out.computeIfAbsent(rel, k -> new ArrayList<>())
+                            .add(new Entry(name, ContentUris.withAppendedId(base, id), size));
+                }
+            }
+        } catch (Exception e) {
+            Log.w("SessionStore", "scan: " + e);
+        }
+        return out;
+    }
+
+    /** Файлы одной сессии: имя -> [uri, размер]. */
+    private static Map<String, Object[]> scanFilesIn(Context ctx, String rel) {
+        Map<String, Object[]> out = new LinkedHashMap<>();
+        Uri base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        try (Cursor c = ctx.getContentResolver().query(
+                base,
+                new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
+                        MediaStore.Downloads.SIZE},
+                MediaStore.Downloads.RELATIVE_PATH + "=?",
+                new String[]{folder(rel)},
+                MediaStore.Downloads.DISPLAY_NAME + " ASC")) {
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String name = c.getString(1);
+                    if (name == null) {
+                        continue;
+                    }
+                    out.put(name, new Object[]{ContentUris.withAppendedId(base, id), c.getLong(2)});
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static String relOf(String relPath) {
+        if (relPath == null || !relPath.startsWith(ROOT + "/")) {
+            return null;
+        }
+        String sub = relPath.substring((ROOT + "/").length());
+        String[] parts = sub.split("/");
+        if (parts.length < 2) {
+            return null;
+        }
+        if (!parts[1].startsWith("session_")) {
+            return null;
+        }
+        return parts[0] + "/" + parts[1];
+    }
+
+    private static Session build(Context ctx, String rel, List<Entry> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return null;
+        }
+        Session s = new Session();
+        s.rel = rel;
+        String[] parts = rel.split("/");
+        s.month = parts[0];
+        s.name = parts[1];
+        s.files.addAll(entries);
+        s.startedAt = stampOf(rel);
+        JSONObject meta = readMetaObject(ctx, rel);
+        if (meta != null) {
+            String ts = meta.optString("timestamp", "");
+            if (!ts.isEmpty()) {
+                s.startedAt = parseIso(ts, s.startedAt);
+            }
+            s.durationSec = meta.optInt("durationSec", 0);
+            s.title = meta.optString("title", "");
+            s.transcriptStatus = meta.optString("transcriptStatus", STATUS_NONE);
+            s.category = meta.optString("category", "");
+            s.summary = meta.optString("summary", "");
+            JSONArray tags = meta.optJSONArray("tags");
+            if (tags != null) {
+                s.tags = tags.toString();
+            }
+        } else {
+            s.transcriptStatus = s.hasAudio() ? STATUS_PENDING : STATUS_NONE;
+        }
+        return s;
+    }
+
+    /** Время начала из имени session_ГГГГММДД_ЧЧММСС. */
+    public static long stampOf(String relOrName) {
+        Matcher m = Pattern.compile("(\\d{8}_\\d{6})").matcher(relOrName);
+        if (m.find()) {
+            try {
+                return new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(m.group(1)).getTime();
+            } catch (Exception ignored) {
+            }
+        }
+        return System.currentTimeMillis();
+    }
+
+    private static String nameOf(String rel) {
+        String[] parts = rel.split("/");
+        return parts[parts.length - 1];
+    }
+
+    private static long parseIso(String iso, long fallback) {
+        if (iso == null || iso.isEmpty()) {
+            return fallback;
+        }
+        try {
+            return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).parse(iso).getTime();
+        } catch (Exception e) {
+            return fallback;
         }
     }
 
     private static String iso(long ms) {
         return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(new Date(ms));
-    }
-
-    private static String version(Context ctx) {
-        try {
-            return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-        } catch (Exception e) {
-            return "?";
-        }
     }
 }

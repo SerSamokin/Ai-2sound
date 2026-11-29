@@ -1,15 +1,15 @@
 package ru.samokhin.voicekey;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Build;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.provider.MediaStore;
-import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -18,520 +18,555 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
-/** Панель фиксации: голос, холст, фото. Всё падает в Download/hermes-inbox. */
+/**
+ * Главный экран v1.0-local: архив записей, а не технические настройки.
+ *
+ * Два представления: «Календарь» (сетка месяца с отметками дней, под ней — события
+ * выбранного дня) и «Лента» (хронологический список с поиском по тексту).
+ * Настройки — отдельной иконкой.
+ */
 public class MainActivity extends Activity {
 
-    private static final int REQ_PERMS = 42;
-    private static final int REQ_PHOTO = 43;
-    private static final String CAMERA_PREFS = "camera_pending";
-    /** Панель записи просит сразу открыть камеру. */
-    public static final String EXTRA_QUICK_PHOTO = "quick_photo";
+    private static final int BG = 0xFFF4F5F7;
+    private static final int CARD = 0xFFFFFFFF;
+    private static final int TEXT = 0xFF1B1B1F;
+    private static final int MUTED = 0xFF6B7280;
+    private static final int ACCENT = 0xFF2F6FED;
+    private static final int RED = 0xFFD32F2F;
 
-    private Uri pendingPhoto;
-    private Uri pendingCameraFile;
-    private java.io.File pendingCameraPath;
-    private TextView status;
-    private TextView bigStatus;
-    private TextView timerText;
-    private TextView pathText;
-    private TextView uploadStatus;
-    private Button rec;
+    private LinearLayout root;
+    private LinearLayout body;
+    private EditText search;
+    private Button tabCalendar;
+    private Button tabList;
+    private TextView monthLabel;
+
+    private final List<SessionStore.Session> sessions = new ArrayList<>();
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            updateStatus();
-            ui.postDelayed(this, 1000);
-        }
-    };
+    private final Calendar shownMonth = Calendar.getInstance();
+    private String selectedDay;
+    private boolean listMode = false;
+    private boolean loading = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // «Фото» из плавающей панели должно открываться поверх экрана блокировки.
-        if (android.os.Build.VERSION.SDK_INT >= 27) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
-        } else {
-            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
-        }
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        root.setPadding(pad, pad, pad, pad);
-        root.setGravity(Gravity.TOP);
-        scroll.addView(root);
-
-        TextView title = new TextView(this);
-        title.setText("Фиксация");
-        title.setTextSize(26);
-        root.addView(title);
-
-        TextView info = new TextView(this);
-        info.setTextSize(15);
-        info.setPadding(0, dp(8), 0, dp(16));
-        info.setText("Голос, рисунок и фото складываются в одну папку встречи:\n"
-                + "Download/hermes-inbox/session_ГГГГММДД_ЧЧММСС\n\n"
-                + "Двойное нажатие «громкость вниз» — начать/остановить запись в любой момент, "
-                + "даже когда приложение закрыто.");
-        root.addView(info);
-
-        status = new TextView(this);
-        status.setTextSize(14);
-        status.setPadding(0, 0, 0, dp(14));
-        root.addView(status);
-
-        bigStatus = new TextView(this);
-        bigStatus.setTextSize(28);
-        bigStatus.setPadding(0, dp(6), 0, dp(2));
-        root.addView(bigStatus);
-
-        timerText = new TextView(this);
-        timerText.setTextSize(22);
-        root.addView(timerText);
-
-        pathText = new TextView(this);
-        pathText.setTextSize(13);
-        pathText.setPadding(0, dp(4), 0, dp(10));
-        root.addView(pathText);
-
         try {
             startForegroundService(new Intent(this, StandbyService.class));
         } catch (Exception ignored) {
         }
-        UploadJobService.schedule(this);
-
-        // Старые сессии (плоские voice_*.m4a и папки без meta.json) — в общую очередь.
+        buildChrome();
         new Thread(() -> {
             SessionStore.migrateLegacyIfNeeded(this);
-            runOnUiThread(this::updateUploadStatus);
-        }, "legacy-migrate").start();
-
-        rec = new Button(this);
-        rec.setText("Начать запись");
-        rec.setTextSize(18);
-        rec.setOnClickListener(v -> {
-            Intent i = new Intent(this, RecordService.class);
-            i.setAction(RecordService.ACTION_TOGGLE);
-            startForegroundService(i);
-            ui.postDelayed(this::updateStatus, 400);
-        });
-        root.addView(rec, wide());
-
-        Button draw = new Button(this);
-        draw.setText("Холст — рисовать");
-        draw.setTextSize(17);
-        draw.setOnClickListener(v -> startActivity(new Intent(this, DrawActivity.class)));
-        root.addView(draw, wide());
-
-        Button photo = new Button(this);
-        photo.setText("Фото — снимок");
-        photo.setTextSize(17);
-        photo.setOnClickListener(v -> launchCamera());
-        root.addView(photo, wide());
-
-        TextView header = new TextView(this);
-        header.setText("Настройка (один раз)");
-        header.setTextSize(18);
-        header.setPadding(0, dp(24), 0, dp(8));
-        root.addView(header);
-
-        Button perm = new Button(this);
-        perm.setText("1. Разрешить микрофон и уведомления");
-        perm.setOnClickListener(v -> askPermissions());
-        root.addView(perm, wide());
-
-        Button acc = new Button(this);
-        acc.setText("2. Включить перехват кнопки громкости");
-        acc.setOnClickListener(v -> {
+            reload();
+        }, "archive-load").start();
+        new Thread(() -> {
             try {
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_SETTINGS));
+                Asr.model(this); // прогреваем модель, чтобы «Стоп» расшифровывал сразу
+            } catch (Exception ignored) {
             }
-        });
-        root.addView(acc, wide());
-
-        Button autostart = new Button(this);
-        autostart.setText("3. Автозапуск (HyperOS)");
-        autostart.setOnClickListener(v -> {
-            try {
-                Intent i = new Intent();
-                i.setComponent(new android.content.ComponentName(
-                        "com.miui.securitycenter",
-                        "com.miui.permcenter.autostart.AutoStartManagementActivity"));
-                startActivity(i);
-            } catch (Exception e) {
-                toast("Откройте вручную: Настройки → Приложения → Ai-2sound → Автозапуск");
+        }, "asr-warmup").start();
+        new Thread(() -> {
+            boolean hasPending = false;
+            for (SessionStore.Session s : SessionStore.list(this)) {
+                if (s.hasAudio() && SessionStore.STATUS_PENDING.equals(s.transcriptStatus)) {
+                    hasPending = true;
+                    break;
+                }
             }
-        });
-        root.addView(autostart, wide());
-
-        Button battery = new Button(this);
-        battery.setText("4. Батарея: без ограничений");
-        battery.setOnClickListener(v -> {
-            try {
-                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                i.setData(android.net.Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-                toast("Выберите «Батарея» → «Без ограничений»");
-            } catch (Exception e) {
-                toast("Откройте настройки приложения вручную");
+            if (hasPending) {
+                TranscribeService.startPending(this);
             }
-        });
-        root.addView(battery, wide());
-
-        TextView tileHint = new TextView(this);
-        tileHint.setTextSize(13);
-        tileHint.setPadding(0, dp(12), 0, 0);
-        tileHint.setText("Плитка в шторке: опустите шторок дважды → «Изменить плитки» → перетащите «Запись Ai-2sound».");
-        root.addView(tileHint);
-
-        TextView upHeader = new TextView(this);
-        upHeader.setText("Отправка на сервер");
-        upHeader.setTextSize(18);
-        upHeader.setPadding(0, dp(24), 0, dp(8));
-        root.addView(upHeader);
-
-        TextView upHint = new TextView(this);
-        upHint.setTextSize(13);
-        upHint.setText("Сессии уходят на VPS по Wi-Fi и мобильной сети. После ответа сервера сессия удаляется с телефона.");
-        root.addView(upHint);
-
-        TextView lockHint = new TextView(this);
-        lockHint.setTextSize(13);
-        lockHint.setPadding(0, dp(8), 0, dp(4));
-        lockHint.setText("HyperOS: чтобы «Холст» и «Фото» из плавающей панели открывались поверх блокировки, "
-                + "разрешите приложению «Отображать на экране блокировки» и «Всплывающие окна в фоне» "
-                + "в настройках разрешений.");
-        root.addView(lockHint);
-
-        EditText urlField = new EditText(this);
-        urlField.setHint("https://ai2sound.aptupass.com");
-        urlField.setText(UploadConfig.url(this));
-        urlField.setSingleLine(true);
-        urlField.setTextSize(14);
-        root.addView(urlField, wideEdit());
-
-        EditText tokenField = new EditText(this);
-        tokenField.setHint("Bearer-токен");
-        tokenField.setText(UploadConfig.token(this));
-        tokenField.setSingleLine(true);
-        tokenField.setTextSize(14);
-        root.addView(tokenField, wideEdit());
-
-        Button saveUp = new Button(this);
-        saveUp.setText("Сохранить адрес и токен");
-        saveUp.setOnClickListener(v -> {
-            boolean ok = UploadConfig.save(this, urlField.getText().toString(), tokenField.getText().toString());
-            urlField.setText(UploadConfig.url(this));
-            tokenField.setText(UploadConfig.token(this));
-            if (!ok) {
-                toast("Не удалось записать настройки в память приложения");
-            } else if (!UploadConfig.configured(this)) {
-                toast(UploadConfig.hasUrl(this)
-                        ? "Адрес сохранён, а токен пустой — вставьте токен"
-                        : "Пустой адрес сервера — введите ai2sound.aptupass.com");
-            } else {
-                toast("Сохранено: " + UploadConfig.url(this));
-            }
-            UploadJobService.schedule(this);
-            updateUploadStatus();
-        });
-        root.addView(saveUp, wide());
-
-        Button sendNow = new Button(this);
-        sendNow.setText("Отправить сейчас");
-        sendNow.setOnClickListener(v -> {
-            if (!UploadConfig.configured(this)) {
-                toast("Сначала сохраните адрес и токен");
-                updateUploadStatus();
-                return;
-            }
-            UploadJobService.runNow(this);
-            toast("Отправка запущена");
-        });
-        root.addView(sendNow, wide());
-
-        uploadStatus = new TextView(this);
-        uploadStatus.setTextSize(13);
-        uploadStatus.setPadding(0, dp(8), 0, 0);
-        root.addView(uploadStatus);
-
-        setContentView(scroll);
-
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_QUICK_PHOTO, false)) {
-            getIntent().removeExtra(EXTRA_QUICK_PHOTO);
-            ui.postDelayed(this::launchCamera, 350);
-        }
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        if (intent != null && intent.getBooleanExtra(EXTRA_QUICK_PHOTO, false)) {
-            intent.removeExtra(EXTRA_QUICK_PHOTO);
-            ui.postDelayed(this::launchCamera, 350);
-        }
+        }, "asr-resume").start();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        updateStatus();
-        updateUploadStatus();
-        ui.post(tick);
+        reload();
     }
 
-    @Override
-    protected void onPause() {
-        super.onPause();
-        ui.removeCallbacks(tick);
+    // ------------------------------------------------------------- каркас
+
+    private void buildChrome() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(14), dp(16), dp(24));
+        scroll.addView(root);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Ai-2sound");
+        title.setTextSize(22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(TEXT);
+        titles.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("архив записей");
+        sub.setTextSize(12);
+        sub.setTextColor(MUTED);
+        titles.addView(sub);
+        header.addView(titles, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button settings = chipButton("Настройки");
+        settings.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        header.addView(settings);
+        final Button rec = chipButton("● Запись");
+        rec.setTextColor(Color.WHITE);
+        rec.setBackground(cardBg(RED, RED, 10));
+        rec.setOnClickListener(v -> {
+            Intent i = new Intent(this, RecordService.class);
+            i.setAction(RecordService.ACTION_TOGGLE);
+            startForegroundService(i);
+            ui.postDelayed(() -> {
+                boolean on = RecordService.recording;
+                rec.setText(on ? "■ Стоп" : "● Запись");
+                rec.setBackground(cardBg(on ? 0xFF37474F : RED, on ? 0xFF37474F : RED, 10));
+            }, 400);
+        });
+        LinearLayout.LayoutParams recParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        recParams.setMargins(dp(8), 0, 0, 0);
+        header.addView(rec, recParams);
+        root.addView(header);
+
+        // Переключатель представлений
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabCalendar = tabButton("Календарь");
+        tabList = tabButton("Лента");
+        tabCalendar.setOnClickListener(v -> {
+            listMode = false;
+            render();
+        });
+        tabList.setOnClickListener(v -> {
+            listMode = true;
+            render();
+        });
+        LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        tabParams.setMargins(0, dp(14), dp(6), 0);
+        tabs.addView(tabCalendar, tabParams);
+        LinearLayout.LayoutParams tabParams2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        tabParams2.setMargins(dp(6), dp(14), 0, 0);
+        tabs.addView(tabList, tabParams2);
+        root.addView(tabs);
+
+        search = new EditText(this);
+        search.setHint("Поиск по тексту записи");
+        search.setSingleLine(true);
+        search.setTextSize(15);
+        search.setTextColor(TEXT);
+        search.setBackground(cardBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        search.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sp.setMargins(0, dp(12), 0, 0);
+        search.setLayoutParams(sp);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (listMode) {
+                    render();
+                }
+            }
+        });
+        root.addView(search);
+
+        body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        root.addView(body);
+
+        setContentView(scroll);
     }
 
-    private void updateStatus() {
-        if (status == null || bigStatus == null) {
+    // ------------------------------------------------------------- данные
+
+    private void reload() {
+        if (loading) {
             return;
         }
-        boolean acc = isAccessibilityEnabled();
-        boolean isRec = RecordService.recording;
-        android.content.SharedPreferences p = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE);
-        StringBuilder sb = new StringBuilder();
-        sb.append(acc ? "Перехват кнопки: ВКЛ" : "Перехват кнопки: ВЫКЛ — включите «2» ниже");
-        sb.append("\nДежурный сервис: ").append(StandbyService.running ? "работает" : "остановлен");
-        sb.append("\nНажатий Volume Down: ").append(fmt(p.getLong(KeyService.KEY_LAST_PRESS, 0)));
-        sb.append("\nЗапуск записи: ").append(fmt(p.getLong(KeyService.KEY_LAST_TRIGGER, 0)));
-        status.setText(sb.toString());
-
-        bigStatus.setText(isRec ? "● ИДЁТ ЗАПИСЬ" : "○ ОЖИДАНИЕ");
-        bigStatus.setTextColor(isRec ? 0xFFD32F2F : 0xFF37474F);
-        if (isRec && RecordService.startedAt > 0) {
-            long s = (System.currentTimeMillis() - RecordService.startedAt) / 1000;
-            timerText.setText(String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
-                    + "   (стоп: «громкость вверх»)");
-        } else {
-            timerText.setText("Таймер: —");
-        }
-        String active = SessionStore.activeName(this);
-        String folder = RecordService.lastFolder;
-        if (folder == null) {
-            folder = active == null ? "пока нет сессий" : SessionStore.folder(active);
-        }
-        pathText.setText("Папка: " + folder);
-        if (isRec) {
-            rec.setText("Остановить запись");
-        } else {
-            rec.setText("Начать запись");
-        }
-        updateUploadStatus();
+        loading = true;
+        new Thread(() -> {
+            List<SessionStore.Session> all = SessionStore.list(this);
+            runOnUiThread(() -> {
+                sessions.clear();
+                sessions.addAll(all);
+                loading = false;
+                render();
+            });
+        }, "archive-reload").start();
     }
 
-    private boolean isAccessibilityEnabled() {
-        try {
-            String enabled = Settings.Secure.getString(getContentResolver(),
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            if (enabled == null) {
-                return false;
+    private void render() {
+        if (body == null) {
+            return;
+        }
+        boolean showSearch = listMode;
+        search.setVisibility(showSearch ? View.VISIBLE : View.GONE);
+        tabCalendar.setBackground(cardBg(listMode ? 0xFFEDEFF3 : ACCENT, listMode ? 0xFFD7DAE0 : ACCENT, 12));
+        tabCalendar.setTextColor(listMode ? TEXT : Color.WHITE);
+        tabList.setBackground(cardBg(listMode ? ACCENT : 0xFFEDEFF3, listMode ? ACCENT : 0xFFD7DAE0, 12));
+        tabList.setTextColor(listMode ? Color.WHITE : TEXT);
+
+        body.removeAllViews();
+        if (listMode) {
+            renderList();
+        } else {
+            renderCalendar();
+        }
+    }
+
+    private String query() {
+        return search == null ? "" : search.getText().toString().trim().toLowerCase(Locale.getDefault());
+    }
+
+    private void renderList() {
+        String q = query();
+        List<SessionStore.Session> items = new ArrayList<>();
+        for (SessionStore.Session s : sessions) {
+            if (q.isEmpty() || matches(s, q)) {
+                items.add(s);
             }
-            String a = getPackageName() + "/" + KeyService.class.getName();
-            String b = getPackageName() + "/.KeyService";
-            return enabled.contains(a) || enabled.contains(b);
+        }
+        if (items.isEmpty()) {
+            body.addView(emptyText(q.isEmpty()
+                    ? "Пока нет записей. Двойное нажатие «громкость вниз» — начать."
+                    : "По запросу «" + q + "» ничего не найдено."));
+            return;
+        }
+        String day = null;
+        for (SessionStore.Session s : items) {
+            String key = s.dateKey();
+            if (!key.equals(day)) {
+                day = key;
+                body.addView(dayHeader(s.startedAt));
+            }
+            body.addView(card(s));
+        }
+    }
+
+    private boolean matches(SessionStore.Session s, String q) {
+        if (title(s).toLowerCase(Locale.getDefault()).contains(q)) {
+            return true;
+        }
+        String text = SessionStore.transcript(this, s);
+        return text.toLowerCase(Locale.getDefault()).contains(q);
+    }
+
+    private void renderCalendar() {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button prev = chipButton("‹");
+        prev.setOnClickListener(v -> {
+            shownMonth.add(Calendar.MONTH, -1);
+            render();
+        });
+        Button next = chipButton("›");
+        next.setOnClickListener(v -> {
+            shownMonth.add(Calendar.MONTH, 1);
+            render();
+        });
+        monthLabel = new TextView(this);
+        monthLabel.setTextSize(18);
+        monthLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        monthLabel.setTextColor(TEXT);
+        monthLabel.setGravity(Gravity.CENTER);
+        header.addView(prev);
+        header.addView(monthLabel, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(next);
+        body.addView(header);
+
+        String[] dow = {"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"};
+        LinearLayout dowRow = new LinearLayout(this);
+        dowRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (String d : dow) {
+            TextView t = new TextView(this);
+            t.setText(d);
+            t.setTextSize(12);
+            t.setTextColor(MUTED);
+            t.setGravity(Gravity.CENTER);
+            dowRow.addView(t, new LinearLayout.LayoutParams(0, dp(24), 1f));
+        }
+        LinearLayout.LayoutParams dowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dowParams.setMargins(0, dp(12), 0, 0);
+        body.addView(dowRow, dowParams);
+
+        Calendar month = (Calendar) shownMonth.clone();
+        month.set(Calendar.DAY_OF_MONTH, 1);
+        int firstDow = (month.get(Calendar.DAY_OF_WEEK) + 5) % 7; // Пн = 0
+        int days = month.getActualMaximum(Calendar.DAY_OF_MONTH);
+        String monthKey = new SimpleDateFormat("yyyy-MM", Locale.US).format(month.getTime());
+        monthLabel.setText(new SimpleDateFormat("LLLL yyyy", new Locale("ru"))
+                .format(month.getTime()));
+
+        java.util.Set<String> withRecords = new java.util.HashSet<>();
+        for (SessionStore.Session s : sessions) {
+            if (s.month.equals(monthKey)) {
+                withRecords.add(s.dateKey());
+            }
+        }
+
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = null;
+        for (int i = 0; i < firstDow; i++) {
+            if (row == null) {
+                row = newRow();
+            }
+            row.addView(new TextView(this), cellParams());
+        }
+        for (int d = 1; d <= days; d++) {
+            if (row == null) {
+                row = newRow();
+            }
+            final String dayKey = String.format(Locale.US, "%s-%02d", monthKey, d);
+            row.addView(dayCell(d, dayKey, withRecords.contains(dayKey)), cellParams());
+            if ((firstDow + d) % 7 == 0) {
+                grid.addView(row);
+                row = null;
+            }
+        }
+        if (row != null) {
+            while (row.getChildCount() < 7) {
+                row.addView(new TextView(this), cellParams());
+            }
+            grid.addView(row);
+        }
+        body.addView(grid);
+
+        // События выбранного дня
+        if (selectedDay == null) {
+            Calendar today = Calendar.getInstance();
+            String key = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(today.getTime());
+            selectedDay = withRecords.contains(key) ? key : null;
+        }
+        LinearLayout events = new LinearLayout(this);
+        events.setOrientation(LinearLayout.VERTICAL);
+        if (selectedDay == null) {
+            events.addView(emptyText("Выберите день с отметкой — покажу записи."));
+        } else {
+            events.addView(dayHeaderLabel(selectedDay));
+            int n = 0;
+            for (SessionStore.Session s : sessions) {
+                if (selectedDay.equals(s.dateKey())) {
+                    events.addView(card(s));
+                    n++;
+                }
+            }
+            if (n == 0) {
+                events.addView(emptyText("В этот день записей нет."));
+            }
+        }
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ep.setMargins(0, dp(14), 0, 0);
+        body.addView(events, ep);
+    }
+
+    private LinearLayout newRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        return row;
+    }
+
+    private LinearLayout.LayoutParams cellParams() {
+        return new LinearLayout.LayoutParams(0, dp(44), 1f);
+    }
+
+    private View dayCell(final int day, final String dayKey, boolean marked) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        boolean selected = dayKey.equals(selectedDay);
+        if (selected) {
+            box.setBackground(cardBg(ACCENT, ACCENT, 10));
+        }
+        TextView num = new TextView(this);
+        num.setText(String.valueOf(day));
+        num.setTextSize(15);
+        num.setTextColor(selected ? Color.WHITE : TEXT);
+        num.setGravity(Gravity.CENTER);
+        box.addView(num);
+        TextView dot = new TextView(this);
+        dot.setText(marked ? "•" : " ");
+        dot.setTextSize(12);
+        dot.setTextColor(selected ? Color.WHITE : ACCENT);
+        dot.setGravity(Gravity.CENTER);
+        box.addView(dot);
+        box.setOnClickListener(v -> {
+            selectedDay = dayKey;
+            render();
+        });
+        return box;
+    }
+
+    private View dayHeader(long ms) {
+        TextView t = new TextView(this);
+        t.setText(new SimpleDateFormat("d MMMM yyyy, EEEE", new Locale("ru")).format(new Date(ms)));
+        t.setTextSize(14);
+        t.setTextColor(MUTED);
+        t.setPadding(0, dp(16), 0, dp(6));
+        return t;
+    }
+
+    private View dayHeaderLabel(String dayKey) {
+        TextView t = new TextView(this);
+        try {
+            Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(dayKey);
+            t.setText(new SimpleDateFormat("d MMMM yyyy, EEEE", new Locale("ru")).format(d));
         } catch (Exception e) {
-            return false;
+            t.setText(dayKey);
         }
+        t.setTextSize(14);
+        t.setTextColor(MUTED);
+        t.setPadding(0, dp(16), 0, dp(6));
+        return t;
     }
 
-    private String fmt(long ms) {
-        if (ms <= 0) {
-            return "не было";
+    private String title(SessionStore.Session s) {
+        if (s.title != null && !s.title.trim().isEmpty()) {
+            return s.title;
         }
-        return new SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()).format(new Date(ms));
+        return new SimpleDateFormat("HH:mm", Locale.US).format(new Date(s.startedAt));
     }
 
-    private LinearLayout.LayoutParams wide() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(64));
-        lp.setMargins(0, dp(4), 0, dp(4));
-        return lp;
+    private String subtitle(SessionStore.Session s) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(new SimpleDateFormat("HH:mm", Locale.US).format(new Date(s.startedAt)));
+        if (s.durationSec > 0) {
+            sb.append(" · ").append(String.format(Locale.US, "%d:%02d",
+                    s.durationSec / 60, s.durationSec % 60));
+        }
+        int photos = s.images().size();
+        if (photos > 0) {
+            sb.append(" · фото: ").append(photos);
+        }
+        return sb.toString();
     }
 
-    private LinearLayout.LayoutParams wideEdit() {
+    private String preview(SessionStore.Session s) {
+        String text = SessionStore.transcript(this, s);
+        if (text == null || text.trim().isEmpty()) {
+            if (SessionStore.STATUS_PENDING.equals(s.transcriptStatus)) {
+                return "Расшифровка ожидает…";
+            }
+            return "Без текста (нажмите, чтобы расшифровать)";
+        }
+        text = text.replace('\n', ' ').replace('\r', ' ').trim();
+        return text.length() > 120 ? text.substring(0, 120) + "…" : text;
+    }
+
+    private View card(final SessionStore.Session s) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(cardBg(CARD, 0xFFE5E7EB, 14));
+        box.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(2), 0, dp(2));
-        return lp;
+        lp.setMargins(0, dp(6), 0, 0);
+        box.setLayoutParams(lp);
+
+        TextView t = new TextView(this);
+        t.setText(title(s));
+        t.setTextSize(16);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(TEXT);
+        box.addView(t);
+
+        TextView st = new TextView(this);
+        st.setText(subtitle(s));
+        st.setTextSize(12);
+        st.setTextColor(MUTED);
+        st.setPadding(0, dp(2), 0, dp(6));
+        box.addView(st);
+
+        TextView pv = new TextView(this);
+        pv.setText(preview(s));
+        pv.setTextSize(14);
+        pv.setTextColor(0xFF374151);
+        pv.setMaxLines(3);
+        box.addView(pv);
+
+        box.setOnClickListener(v -> {
+            Intent i = new Intent(this, EventActivity.class);
+            i.putExtra(EventActivity.EXTRA_REL, s.rel);
+            startActivity(i);
+        });
+        return box;
     }
 
-    private void updateUploadStatus() {
-        if (uploadStatus == null) {
-            return;
-        }
-        java.util.List<String> all = SessionStore.sessions(this);
-        int pending = 0;
-        int rejected = 0;
-        for (String s : all) {
-            String st = UploadConfig.status(this, s);
-            if (st == null) {
-                pending++;
-            } else if (st.startsWith("rejected:")) {
-                rejected++;
-            }
-        }
-        StringBuilder sb = new StringBuilder();
-        if (UploadConfig.configured(this)) {
-            sb.append("Сервер: ").append(UploadConfig.url(this))
-                    .append(" (токен: ").append(UploadConfig.token(this).length()).append(" симв.)");
-        } else {
-            sb.append("Сервер не настроен: ")
-                    .append(!UploadConfig.hasUrl(this) ? "нет адреса" : "нет токена");
-        }
-        sb.append("\nСессий на телефоне: ").append(all.size()).append(", ждут отправки: ").append(pending);
-        if (rejected > 0) {
-            sb.append(", отклонено сервером: ").append(rejected);
-        }
-        uploadStatus.setText(sb.toString());
+    private View emptyText(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(14);
+        t.setTextColor(MUTED);
+        t.setPadding(0, dp(24), 0, dp(8));
+        return t;
     }
 
-    private void askPermissions() {
-        java.util.ArrayList<String> need = new java.util.ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            need.add(Manifest.permission.RECORD_AUDIO);
-        }
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            need.add(Manifest.permission.POST_NOTIFICATIONS);
-        }
-        if (!need.isEmpty()) {
-            requestPermissions(need.toArray(new String[0]), REQ_PERMS);
-        } else {
-            Toast.makeText(this, "Разрешения уже выданы", Toast.LENGTH_SHORT).show();
-        }
+    // ------------------------------------------------------------- виджеты
+
+    private Button tabButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setBackground(cardBg(0xFFEDEFF3, 0xFFD7DAE0, 12));
+        b.setTextColor(TEXT);
+        return b;
     }
 
-    private void launchCamera() {
-        try {
-            java.io.File dir = new java.io.File(getExternalCacheDir(), "camera");
-            if (!dir.exists() && !dir.mkdirs()) {
-                toast("Нет доступа к кэшу приложения");
-                return;
-            }
-            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            java.io.File out = new java.io.File(dir, "photo_" + stamp + ".jpg");
-            Uri uri = androidx.core.content.FileProvider.getUriForFile(
-                    this, getPackageName() + ".files", out);
-            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            i.putExtra(MediaStore.EXTRA_OUTPUT, uri);
-            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(i, 0);
-            if (ri == null || ri.activityInfo == null) {
-                toast("Камера не найдена на устройстве");
-                return;
-            }
-            grantUriPermission(ri.activityInfo.packageName, uri,
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            i.setClipData(android.content.ClipData.newRawUri("", uri));
-            pendingCameraFile = uri;
-            pendingCameraPath = out;
-            pendingPhoto = null;
-            getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE).edit()
-                    .putString("pending_uri", uri.toString())
-                    .putString("pending_path", out.getAbsolutePath())
-                    .apply();
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                try {
-                    android.app.KeyguardManager km =
-                            (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-                    if (km != null && km.isKeyguardLocked()) {
-                        km.requestDismissKeyguard(this, null);
-                    }
-                } catch (Exception ignored) {
-                }
-            }
-            startActivityForResult(i, REQ_PHOTO);
-        } catch (Exception e) {
-            toast("Камера недоступна: " + e.getClass().getSimpleName()
-                    + (e.getMessage() == null ? "" : ": " + e.getMessage()));
-        }
+    private Button chipButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTextColor(TEXT);
+        b.setBackground(cardBg(0xFFEDEFF3, 0xFFD7DAE0, 10));
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setMinWidth(dp(44));
+        b.setMinimumWidth(dp(44));
+        return b;
     }
 
-    private byte[] readAll(Uri uri) throws Exception {
-        try (java.io.InputStream in = getContentResolver().openInputStream(uri);
-             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            if (in == null) {
-                throw new IllegalStateException("пустой снимок");
-            }
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            return out.toByteArray();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PHOTO) {
-            return;
-        }
-        // HyperOS мог выгрузить Activity: поля пусты — восстанавливаем из prefs.
-        if (pendingCameraFile == null) {
-            android.content.SharedPreferences cp = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
-            String savedUri = cp.getString("pending_uri", null);
-            String savedPath = cp.getString("pending_path", null);
-            if (savedUri != null) {
-                pendingCameraFile = Uri.parse(savedUri);
-            }
-            if (savedPath != null) {
-                pendingCameraPath = new java.io.File(savedPath);
-            }
-        }
-        if (resultCode == RESULT_OK) {
-            try {
-                String name = SessionStore.activeName(this);
-                if (name == null) {
-                    SessionStore.current(this);
-                    name = SessionStore.activeName(this);
-                }
-                String fileName = pendingCameraPath != null
-                        ? pendingCameraPath.getName()
-                        : "photo_" + System.currentTimeMillis() + ".jpg";
-                byte[] bytes = readAll(pendingCameraFile);
-                SessionStore.writeFile(this, name, fileName, "image/jpeg", bytes);
-                SessionStore.refreshMeta(this);
-                toast("Снимок сохранён: " + SessionStore.folder(name));
-            } catch (Exception e) {
-                toast("Не смог сохранить снимок: " + e.getClass().getSimpleName());
-            }
-            if (pendingCameraPath != null) {
-                pendingCameraPath.delete();
-            }
-        } else if (pendingPhoto != null) {
-            try {
-                getContentResolver().delete(pendingPhoto, null, null);
-            } catch (Exception ignored) {
-            }
-            toast("Снимок отменён");
-        }
-        pendingPhoto = null;
-        pendingCameraFile = null;
-        pendingCameraPath = null;
-        getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE).edit().clear().apply();
-    }
-
-    private void toast(String s) {
-        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    private GradientDrawable cardBg(int fill, int stroke, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radius));
+        d.setStroke(dp(1), stroke);
+        return d;
     }
 
     private int dp(float v) {
         return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 }

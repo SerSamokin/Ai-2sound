@@ -267,9 +267,8 @@ public class KeyService extends AccessibilityService {
 
     private void openPhoto() {
         try {
-            Intent i = new Intent(this, MainActivity.class);
+            Intent i = new Intent(this, PhotoActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            i.putExtra(MainActivity.EXTRA_QUICK_PHOTO, true);
             startActivity(i);
         } catch (Exception e) {
             toast("Не удалось открыть камеру: " + e.getClass().getSimpleName());
