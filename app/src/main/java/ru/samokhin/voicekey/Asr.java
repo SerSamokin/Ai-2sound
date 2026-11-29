@@ -100,7 +100,7 @@ public final class Asr {
     /** Декодировать m4a/aac в PCM 16 кГц моно и скормить распознавателю. */
     private static void feed(Context ctx, Uri uri, Recognizer rec) throws Exception {
         MediaExtractor ex = new MediaExtractor();
-        ex.setDataSource(ctx, uri);
+        ex.setDataSource(ctx, uri, null);
         int track = -1;
         MediaFormat fmt = null;
         for (int i = 0; i < ex.getTrackCount(); i++) {
