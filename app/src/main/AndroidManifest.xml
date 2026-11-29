@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Разрешение «поверх других приложений» даёт системе право разрешить старт
+         активности из фона: без него запись при погашенном экране может не подняться. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Чтение собственного архива в Download: на 33+ — медиа-разрешения, ниже — общий доступ. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
@@ -50,6 +53,12 @@
         <activity
             android:name=".PhotoActivity"
             android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".RecordStartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <provider

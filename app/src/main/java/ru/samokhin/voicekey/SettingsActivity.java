@@ -35,6 +35,7 @@ public class SettingsActivity extends Activity {
     private TextView accStatus;
     private TextView modelStatus;
     private TextView permsStatus;
+    private TextView overlayStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -114,6 +115,24 @@ public class SettingsActivity extends Activity {
                 + "В этом режиме работают MediaSession и тихий аудиопоток, поэтому телефон "
                 + "держит частичный WakeLock и расходует батарею чуть больше. "
                 + "Выключите тумблер, если это не нужно."));
+
+        overlayStatus = new TextView(this);
+        overlayStatus.setTextSize(13);
+        overlayStatus.setTextColor(MUTED);
+        overlayStatus.setPadding(0, dp(10), 0, dp(2));
+        root.addView(overlayStatus);
+        Button overlay = bigButton("Разрешить «поверх других приложений»");
+        overlay.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                toast("Настройки → Приложения → Ai-2sound → Поверх других приложений");
+            }
+        });
+        root.addView(overlay);
+        root.addView(hint("Без этого разрешения Android 14 может не дать поднять запись "
+                + "из фона при погашенном экране."));
         Button battery = bigButton("Батарея: без ограничений");
         battery.setOnClickListener(v -> requestIgnoreBattery());
         root.addView(battery);
@@ -168,6 +187,11 @@ public class SettingsActivity extends Activity {
                 + " · Чтение архива: " + (media ? "да" : "нет"));
         accStatus.setText("Перехват кнопки: " + (isAccessibilityEnabled() ? "ВКЛ" : "ВЫКЛ"));
         accStatus.setTextColor(isAccessibilityEnabled() ? 0xFF2E7D32 : 0xFFC62828);
+        if (overlayStatus != null) {
+            boolean overlay = android.provider.Settings.canDrawOverlays(this);
+            overlayStatus.setText("Поверх других приложений: " + (overlay ? "разрешено" : "запрещено"));
+            overlayStatus.setTextColor(overlay ? 0xFF2E7D32 : 0xFFC62828);
+        }
         if (Asr.unpacked(this)) {
             long mb = Asr.unpackedBytes(this) / (1024 * 1024);
             modelStatus.setText("Модель готова: " + mb + " МБ в памяти приложения");
