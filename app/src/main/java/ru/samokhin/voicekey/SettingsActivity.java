@@ -90,6 +90,30 @@ public class SettingsActivity extends Activity {
 
         section("Живучесть на realme UI");
         root.addView(hint(checklist()));
+
+        final android.widget.Switch screenOff = new android.widget.Switch(this);
+        screenOff.setText("Перехват при выключенном экране (всегда готов)");
+        screenOff.setTextSize(14);
+        screenOff.setTextColor(TEXT);
+        screenOff.setPadding(0, dp(10), 0, dp(2));
+        screenOff.setChecked(getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)
+                .getBoolean(StandbyService.KEY_SCREEN_OFF, true));
+        screenOff.setOnCheckedChangeListener((b, checked) -> {
+            getSharedPreferences(KeyService.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(StandbyService.KEY_SCREEN_OFF, checked).apply();
+            try {
+                Intent i = new Intent(this, StandbyService.class);
+                i.setAction(StandbyService.ACTION_APPLY);
+                startForegroundService(i);
+            } catch (Exception ignored) {
+            }
+            toast(checked ? "Режим сна: перехват включён" : "Режим сна: перехват выключен");
+        });
+        root.addView(screenOff);
+        root.addView(hint("При погашенном экране система не отдаёт кнопки службе доступности. "
+                + "В этом режиме работают MediaSession и тихий аудиопоток, поэтому телефон "
+                + "держит частичный WakeLock и расходует батарею чуть больше. "
+                + "Выключите тумблер, если это не нужно."));
         Button battery = bigButton("Батарея: без ограничений");
         battery.setOnClickListener(v -> requestIgnoreBattery());
         root.addView(battery);

@@ -32,10 +32,6 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_PRESS = "last_press_ms";
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
-    private static final long DOUBLE_MS = 700;
-
-    private long lastDown = 0L;
-
     private WindowManager wm;
     private View panel;
     private TextView timerView;
@@ -112,7 +108,7 @@ public class KeyService extends AccessibilityService {
                 return false; // запись не идёт — кнопка работает штатно
             }
             prefs().edit().putLong(KEY_LAST_TRIGGER, System.currentTimeMillis()).apply();
-            stopRecording();
+            VolumeKeyRouter.onVolumeUp(this);
             return true; // поглощаем нажатие, громкость не меняется
         }
 
@@ -125,16 +121,12 @@ public class KeyService extends AccessibilityService {
         long now = System.currentTimeMillis();
         prefs().edit().putLong(KEY_LAST_PRESS, now).apply();
 
-        if (lastDown != 0L && now - lastDown < DOUBLE_MS) {
-            lastDown = 0L;
+        // Единый обработчик с MediaSession (StandbyService): двойное нажатие
+        // срабатывает ровно один раз, даже если событие пришло из двух мест.
+        if (VolumeKeyRouter.onVolumeDown(this, "accessibility")) {
             prefs().edit().putLong(KEY_LAST_TRIGGER, now).apply();
-            Intent i = new Intent(this, RecordService.class);
-            i.setAction(RecordService.ACTION_TOGGLE);
-            startForegroundService(i);
             return true; // поглощаем второе нажатие, чтобы не менялась громкость
         }
-
-        lastDown = now;
         return false; // первое нажатие отдаём системе — громкость работает как обычно
     }
 

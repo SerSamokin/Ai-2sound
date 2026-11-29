@@ -142,7 +142,8 @@ public class RecordService extends Service {
 
             recording = true;
             acquireWakeLock();
-            wakeScreen();
+            // Экран специально не будим: панель покажется, когда пользователь сам его
+            // включит. Запись стартует «вслепую» из кармана или со стола.
             notifyState(true);
             handler.postDelayed(autoStop, MAX_MS);
             refreshTile();
