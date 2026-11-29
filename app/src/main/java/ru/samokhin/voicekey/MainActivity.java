@@ -223,9 +223,19 @@ public class MainActivity extends Activity {
         Button saveUp = new Button(this);
         saveUp.setText("Сохранить адрес и токен");
         saveUp.setOnClickListener(v -> {
-            UploadConfig.save(this, urlField.getText().toString(), tokenField.getText().toString());
+            boolean ok = UploadConfig.save(this, urlField.getText().toString(), tokenField.getText().toString());
+            urlField.setText(UploadConfig.url(this));
+            tokenField.setText(UploadConfig.token(this));
+            if (!ok) {
+                toast("Не удалось записать настройки в память приложения");
+            } else if (!UploadConfig.configured(this)) {
+                toast(UploadConfig.hasUrl(this)
+                        ? "Адрес сохранён, а токен пустой — вставьте токен"
+                        : "Пустой адрес сервера — введите ai2sound.aptupass.com");
+            } else {
+                toast("Сохранено: " + UploadConfig.url(this));
+            }
             UploadJobService.schedule(this);
-            toast("Сохранено, отправка включена");
             updateUploadStatus();
         });
         root.addView(saveUp, wide());
@@ -233,6 +243,11 @@ public class MainActivity extends Activity {
         Button sendNow = new Button(this);
         sendNow.setText("Отправить сейчас");
         sendNow.setOnClickListener(v -> {
+            if (!UploadConfig.configured(this)) {
+                toast("Сначала сохраните адрес и токен");
+                updateUploadStatus();
+                return;
+            }
             UploadJobService.runNow(this);
             toast("Отправка запущена");
         });
@@ -265,6 +280,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateStatus();
+        updateUploadStatus();
         ui.post(tick);
     }
 
@@ -363,9 +379,13 @@ public class MainActivity extends Activity {
             }
         }
         StringBuilder sb = new StringBuilder();
-        sb.append(UploadConfig.configured(this)
-                ? "Сервер: " + UploadConfig.url(this)
-                : "Сервер не настроен — впишите адрес и токен");
+        if (UploadConfig.configured(this)) {
+            sb.append("Сервер: ").append(UploadConfig.url(this))
+                    .append(" (токен: ").append(UploadConfig.token(this).length()).append(" симв.)");
+        } else {
+            sb.append("Сервер не настроен: ")
+                    .append(!UploadConfig.hasUrl(this) ? "нет адреса" : "нет токена");
+        }
         sb.append("\nСессий на телефоне: ").append(all.size()).append(", ждут отправки: ").append(pending);
         if (rejected > 0) {
             sb.append(", отклонено сервером: ").append(rejected);
