@@ -56,6 +56,8 @@ public class EventActivity extends Activity {
     private TextView statusView;
     private EditText textView;
     private Button playButton;
+    private Button restoreButton;
+    private boolean applyOffered = false;
     private SeekBar seekBar;
     private MediaPlayer player;
     private boolean prepared = false;
@@ -188,6 +190,31 @@ public class EventActivity extends Activity {
         bp.setMargins(0, dp(10), 0, 0);
         root.addView(buttons, bp);
 
+        // Whisper: быстрая (base, в APK) и точная (small, скачивается) модели.
+        LinearLayout whisperRow = new LinearLayout(this);
+        whisperRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button fast = smallButton("Whisper быстро");
+        fast.setOnClickListener(v -> startWhisper(WhisperModels.BASE));
+        whisperRow.addView(fast);
+        Button accurate = smallButton("Whisper точно");
+        accurate.setOnClickListener(v -> startWhisper(WhisperModels.SMALL));
+        LinearLayout.LayoutParams ap2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ap2.setMargins(dp(8), 0, 0, 0);
+        whisperRow.addView(accurate, ap2);
+        LinearLayout.LayoutParams wrp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wrp.setMargins(0, dp(8), 0, 0);
+        root.addView(whisperRow, wrp);
+
+        restoreButton = smallButton("Вернуть предыдущую версию");
+        restoreButton.setVisibility(View.GONE);
+        restoreButton.setOnClickListener(v -> restoreVersion());
+        LinearLayout.LayoutParams rp2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rp2.setMargins(0, dp(8), 0, 0);
+        root.addView(restoreButton, rp2);
+
         setContentView(scroll);
     }
 
@@ -218,6 +245,11 @@ public class EventActivity extends Activity {
         currentTags.clear();
         currentTags.addAll(session.tags);
         renderTags();
+        if (restoreButton != null) {
+            restoreButton.setVisibility(SessionStore.hasNoteBackup(this, rel)
+                    ? View.VISIBLE : View.GONE);
+        }
+        offerApplyIfNeeded();
         textView.setText(text == null ? "" : text);
         statusView.setText(statusText());
         buildGallery();
@@ -233,9 +265,58 @@ public class EventActivity extends Activity {
                 return "Расшифровка ожидает…";
             case SessionStore.STATUS_FAILED:
                 return "Расшифровка не удалась — нажмите «Расшифровать заново»";
+        }
+        String whisper = whisperInfo();
+        if (!whisper.isEmpty()) {
+            return baseStatusText() + "\n" + whisper;
+        }
+        return baseStatusText();
+    }
+
+    private String baseStatusText() {
+        String st = session.transcriptStatus == null ? SessionStore.STATUS_NONE : session.transcriptStatus;
+        switch (st) {
+            case SessionStore.STATUS_DONE:
+                return "Расшифровка готова (офлайн)";
+            case SessionStore.STATUS_PENDING:
+                return "Расшифровка ожидает…";
+            case SessionStore.STATUS_FAILED:
+                return "Расшифровка не удалась — нажмите «Расшифровать заново»";
             default:
                 return "Аудио нет";
         }
+    }
+
+    /** Строка про Whisper: модель, время работы и выигрыш VAD. */
+    private String whisperInfo() {
+        if (session == null || session.whisperStatus == null || session.whisperStatus.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("Whisper ").append(session.whisperModel).append(": ");
+        switch (session.whisperStatus) {
+            case "done":
+                sb.append("готов");
+                break;
+            case "pending":
+                sb.append("идёт");
+                break;
+            case "failed":
+                sb.append("речь не распознана");
+                break;
+            default:
+                sb.append(session.whisperStatus);
+        }
+        if (session.whisperSeconds > 0) {
+            sb.append(" · ").append(session.whisperSeconds).append(" с");
+        }
+        if (session.whisperAudioSec > 0 && session.whisperVadSec > 0) {
+            sb.append(" · аудио ").append(duration(session.whisperAudioSec))
+                    .append(", после VAD ").append(duration(session.whisperVadSec));
+        }
+        if (session.editedByUser) {
+            sb.append(" · заметка правилась вручную");
+        }
+        return sb.toString();
     }
 
     private void buildGallery() {
@@ -567,6 +648,77 @@ public class EventActivity extends Activity {
     }
 
     // ------------------------------------------------------------ действия
+
+    private String duration(int sec) {
+        return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
+    }
+
+    private void startWhisper(String model) {
+        if (session == null || !session.hasAudio()) {
+            toast("В записи нет аудио");
+            return;
+        }
+        if (WhisperModels.SMALL.equals(model) && !WhisperModels.ready(this, model)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Модель small не скачана")
+                    .setMessage("Точная модель занимает ~181 МБ. Скачать один раз по Wi-Fi? "
+                            + "Дальше распознавание работает полностью офлайн.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Скачать", (d, w) -> {
+                        ModelDownloadService.start(this);
+                        toast("Загрузка пошла — прогресс в шторке");
+                    })
+                    .show();
+            return;
+        }
+        applyOffered = true; // не мешать диалогом во время запуска
+        WhisperService.start(this, rel, model);
+        statusView.setText("Распознавание (" + model + ") запущено…");
+        ui.postDelayed(this::load, 5000);
+    }
+
+    private void restoreVersion() {
+        final String target = rel;
+        new Thread(() -> {
+            SessionStore.restoreNoteBackup(this, target);
+            runOnUiThread(() -> {
+                toast("Вернул предыдущую версию");
+                load();
+            });
+        }, "restore-note").start();
+    }
+
+    /** Если пользователь правил текст вручную, новый Whisper-результат не применяем молча. */
+    private void offerApplyIfNeeded() {
+        if (applyOffered || session == null) {
+            return;
+        }
+        if (!"done".equals(session.whisperStatus)) {
+            return;
+        }
+        if (!session.editedByUser || session.appliedToNote) {
+            return;
+        }
+        String whisper = SessionStore.whisperText(this, rel, session.whisperModel);
+        if (whisper.trim().isEmpty()) {
+            return;
+        }
+        applyOffered = true;
+        new AlertDialog.Builder(this)
+                .setTitle("Готов результат Whisper")
+                .setMessage("Вы правили текст вручную — новый результат не заменял заметку. "
+                        + "Что сделать?")
+                .setNegativeButton("Скрыть", null)
+                .setNeutralButton("Добавить в конец", (d, w) -> {
+                    SessionStore.applyWhisper(this, rel, "append");
+                    load();
+                })
+                .setPositiveButton("Заменить текст", (d, w) -> {
+                    SessionStore.applyWhisper(this, rel, "replace");
+                    load();
+                })
+                .show();
+    }
 
     private void saveEdit() {
         String text = textView.getText().toString().trim();

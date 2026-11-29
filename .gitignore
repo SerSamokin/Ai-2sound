@@ -8,3 +8,10 @@ ci_build.log
 
 # Модель Vosk качается в CI, в репозиторий не кладём
 app/src/main/assets/vosk-model.zip
+
+# whisper.cpp и модели качаются в CI
+whisper.cpp/
+build-jni/
+models/
+app/src/main/jniLibs/
+app/src/main/assets/whisper/

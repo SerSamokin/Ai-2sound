@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Резервное уведомление показывается поверх блокировки. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Сеть нужна только для однократного скачивания модели Whisper small;
+         само распознавание полностью офлайн. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Чтение собственного архива в Download: на 33+ — медиа-разрешения, ниже — общий доступ. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
@@ -80,6 +83,16 @@
 
         <service
             android:name=".TranscribeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".WhisperService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".ModelDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

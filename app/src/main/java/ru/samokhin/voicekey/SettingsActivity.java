@@ -40,6 +40,7 @@ public class SettingsActivity extends Activity {
     private TextView overlayStatus;
     private TextView diagView;
     private LinearLayout tagsList;
+    private TextView whisperStatusView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -176,6 +177,28 @@ public class SettingsActivity extends Activity {
         });
         root.addView(restartStandby);
 
+        section("Whisper (офлайн, по кнопке)");
+        whisperStatusView = new TextView(this);
+        whisperStatusView.setTextSize(13);
+        whisperStatusView.setTextColor(MUTED);
+        root.addView(whisperStatusView);
+        root.addView(hint("base q5_1 (~57 МБ) уже в приложении — работает сразу после установки. "
+                + "small q5_1 (~181 МБ) точнее, но в 2–3 раза медленнее; скачивается один раз по Wi-Fi, "
+                + "дальше распознавание идёт без сети."));
+        Button dl = bigButton("Скачать small q5_1 (Wi-Fi)");
+        dl.setOnClickListener(v -> {
+            ModelDownloadService.start(this);
+            toast("Загрузка пошла — прогресс в шторке");
+        });
+        root.addView(dl);
+        Button delModel = bigButton("Удалить small q5_1");
+        delModel.setOnClickListener(v -> {
+            WhisperModels.delete(this, WhisperModels.SMALL);
+            refresh();
+            toast("Модель small удалена");
+        });
+        root.addView(delModel);
+
         section("Офлайн-распознавание");
         modelStatus = new TextView(this);
         modelStatus.setTextSize(13);
@@ -221,6 +244,13 @@ public class SettingsActivity extends Activity {
         accStatus.setText("Перехват кнопки: " + (isAccessibilityEnabled() ? "ВКЛ" : "ВЫКЛ"));
         accStatus.setTextColor(isAccessibilityEnabled() ? 0xFF2E7D32 : 0xFFC62828);
         renderTags();
+        if (whisperStatusView != null) {
+            boolean base = WhisperModels.ready(this, WhisperModels.BASE);
+            boolean small = WhisperModels.ready(this, WhisperModels.SMALL);
+            long smallMb = WhisperModels.file(this, WhisperModels.SMALL).length() / (1024 * 1024);
+            whisperStatusView.setText("base: " + (base ? "готова" : "распакуется при первом запуске")
+                    + " · small: " + (small ? "скачана (" + smallMb + " МБ)" : "не скачана"));
+        }
         if (diagView != null) {
             String last = Diag.last(this);
             long press = getSharedPreferences(KeyService.PREFS, MODE_PRIVATE)

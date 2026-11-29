@@ -23,8 +23,8 @@ android {
         applicationId 'ru.samokhin.voicekey'
         minSdk 29
         targetSdk 34
-        versionCode 22
-        versionName '1.1.1-local'
+        versionCode 23
+        versionName '1.2.0-local'
         // Реальное устройство — Realme C75 (arm64). Ядро Vosk весит ~15 МБ на ABI.
         ndk {
             abiFilters 'arm64-v8a'
@@ -44,9 +44,16 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    // Архив модели распаковывается приложением — не сжимать повторно.
+    // Архивы моделей не сжимаем повторно: zip распаковывается кодом, .bin читает
+    // whisper.cpp напрямую из распакованного файла.
     aaptOptions {
-        noCompress 'zip'
+        noCompress 'zip', 'bin'
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['src/main/jniLibs']
+        }
     }
 }
 

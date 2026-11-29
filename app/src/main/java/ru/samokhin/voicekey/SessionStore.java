@@ -44,6 +44,15 @@ public final class SessionStore {
 
     public static final String AUDIO = "audio.m4a";
     public static final String META = "meta.json";
+    /** Рабочий текст заметки (его правит пользователь). */
+    public static final String NOTE = "note.txt";
+    /** Предыдущая версия заметки — для отката. */
+    public static final String NOTE_BAK = "note.bak.txt";
+    /** Сырая расшифровка Vosk. */
+    public static final String VOSK_TXT = "transcript_vosk.txt";
+    /** Сырые расшифровки Whisper: transcript_whisper_<модель>.txt */
+    public static final String WHISPER_PREFIX = "transcript_whisper_";
+    /** Старый файл расшифровки (совместимость с архивом до 1.2). */
     public static final String TRANSCRIPT = "transcript.txt";
 
     public static final String STATUS_PENDING = "pending";
@@ -85,6 +94,21 @@ public final class SessionStore {
         public String title = "";
         public String transcriptStatus = STATUS_NONE;
         public String category = "";
+        /** Откуда рабочий текст: vosk | whisper | user. */
+        public String textSource = "";
+        /** Статус последней Whisper-расшифровки: none|pending|done|failed. */
+        public String whisperStatus = "";
+        /** Модель, которой сделан последний Whisper-прогон (base/small). */
+        public String whisperModel = "";
+        /** Применён ли результат Whisper к заметке. */
+        public boolean appliedToNote = false;
+        /** Пользователь правил заметку вручную. */
+        public boolean editedByUser = false;
+        /** Замеры Whisper: секунды работы, длина аудио и длина после VAD. */
+        public int whisperSeconds = 0;
+        public int whisperAudioSec = 0;
+        public int whisperVadSec = 0;
+
         /** Теги записи (хранятся в meta.json внутри папки сессии). */
         public final List<TagStore.Tag> tags = new ArrayList<>();
         public String summary = "";
@@ -293,7 +317,10 @@ public final class SessionStore {
         if (s.transcript != null) {
             return s.transcript;
         }
-        String text = readText(ctx, s.rel, TRANSCRIPT);
+        String text = readText(ctx, s.rel, NOTE);
+        if (text == null) {
+            text = readText(ctx, s.rel, TRANSCRIPT); // архив до 1.2
+        }
         s.transcript = text == null ? "" : text;
         return s.transcript;
     }
@@ -320,26 +347,157 @@ public final class SessionStore {
         }
     }
 
-    /** Записать transcript.txt и обновить статус в meta.json. */
+    /**
+     * Результат Vosk: сырой текст в transcript_vosk.txt, рабочий — в note.txt,
+     * но только если пользователь ещё не правил заметку вручную.
+     */
     public static synchronized void saveTranscript(Context ctx, String rel, String text, String status) {
-        writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        writeFile(ctx, rel, VOSK_TXT, "text/plain", bytes);
         JSONObject old = readMetaObject(ctx, rel);
+        boolean edited = old != null && old.optBoolean("editedByUser", false);
+        if (!edited) {
+            writeFile(ctx, rel, NOTE, "text/plain", bytes);
+        }
         long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
         int duration = old == null ? 0 : old.optInt("durationSec", 0);
         writeMeta(ctx, rel, started, duration, status, old);
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("textSource", "vosk");
+            patch.put("appliedToNote", !edited);
+        } catch (Exception ignored) {
+        }
+        patchMeta(ctx, rel, patch);
     }
 
-    /** Сохранить правку текста из карточки события. */
+    /** Сохранить ручную правку заметки: note.txt + бэкап предыдущей версии. */
     public static synchronized void saveEditedTranscript(Context ctx, String rel, String text) {
-        writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        JSONObject old = readMetaObject(ctx, rel);
-        if (old != null && STATUS_DONE.equals(old.optString("transcriptStatus", ""))) {
-            return; // статус уже done, meta не трогаем
+        String previous = readText(ctx, rel, NOTE);
+        if (previous == null) {
+            previous = readText(ctx, rel, TRANSCRIPT);
         }
+        if (previous != null && !previous.trim().isEmpty() && !previous.equals(text)) {
+            writeFile(ctx, rel, NOTE_BAK, "text/plain",
+                    previous.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        writeFile(ctx, rel, NOTE, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject old = readMetaObject(ctx, rel);
         long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
         int duration = old == null ? 0 : old.optInt("durationSec", 0);
         writeMeta(ctx, rel, started, duration,
                 text.trim().isEmpty() ? STATUS_NONE : STATUS_DONE, old);
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("textSource", "user");
+            patch.put("editedByUser", true);
+            patch.put("appliedToNote", true);
+        } catch (Exception ignored) {
+        }
+        patchMeta(ctx, rel, patch);
+    }
+
+    /** Сохранить результат Whisper (сырой текст в отдельный файл). */
+    public static synchronized void saveWhisperResult(Context ctx, String rel, String model, String text) {
+        String file = WHISPER_PREFIX + model + ".txt";
+        writeFile(ctx, rel, file, "text/plain",
+                text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("whisperStatus", text.trim().isEmpty() ? STATUS_FAILED : STATUS_DONE);
+            patch.put("whisperModel", model);
+            patch.put("whisperFile", file);
+        } catch (Exception ignored) {
+        }
+        patchMeta(ctx, rel, patch);
+    }
+
+    /** Прочитать последний результат Whisper ("" если ещё не было). */
+    public static String whisperText(Context ctx, String rel, String model) {
+        JSONObject meta = readMetaObject(ctx, rel);
+        String file = meta == null ? null : meta.optString("whisperFile", "");
+        if (file == null || file.isEmpty()) {
+            file = WHISPER_PREFIX + model + ".txt";
+        }
+        String text = readText(ctx, rel, file);
+        return text == null ? "" : text;
+    }
+
+    /**
+     * Применить результат Whisper к заметке.
+     * mode = "append" — добавить в конец, "replace" — заменить (с бэкапом note.bak.txt).
+     */
+    public static synchronized void applyWhisper(Context ctx, String rel, String mode) {
+        JSONObject meta = readMetaObject(ctx, rel);
+        String model = meta == null ? "" : meta.optString("whisperModel", "");
+        String whisper = whisperText(ctx, rel, model);
+        if (whisper.trim().isEmpty()) {
+            return;
+        }
+        String note = readText(ctx, rel, NOTE);
+        if (note == null) {
+            note = readText(ctx, rel, TRANSCRIPT);
+        }
+        if (note == null) {
+            note = "";
+        }
+        if ("replace".equals(mode)) {
+            if (!note.trim().isEmpty()) {
+                writeFile(ctx, rel, NOTE_BAK, "text/plain",
+                        note.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            note = whisper;
+        } else {
+            String glue = note.trim().isEmpty() ? "" : "\n\n";
+            note = note + glue + whisper;
+        }
+        writeFile(ctx, rel, NOTE, "text/plain",
+                note.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("appliedToNote", true);
+            patch.put("textSource", "whisper");
+        } catch (Exception ignored) {
+        }
+        patchMeta(ctx, rel, patch);
+    }
+
+    /** Есть ли предыдущая версия заметки для отката. */
+    public static boolean hasNoteBackup(Context ctx, String rel) {
+        return readText(ctx, rel, NOTE_BAK) != null;
+    }
+
+    /** Вернуть предыдущую версию заметки из note.bak.txt. */
+    public static synchronized void restoreNoteBackup(Context ctx, String rel) {
+        String backup = readText(ctx, rel, NOTE_BAK);
+        if (backup == null) {
+            return;
+        }
+        writeFile(ctx, rel, NOTE, "text/plain",
+                backup.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Публичная запись произвольных полей в meta.json (замеры Whisper и т.п.). */
+    public static synchronized void putMeta(Context ctx, String rel, JSONObject values) {
+        patchMeta(ctx, rel, values);
+    }
+
+    /** Дописать поля в meta.json, не затирая остальные. */
+    private static synchronized void patchMeta(Context ctx, String rel, JSONObject patch) {
+        JSONObject meta = readMetaObject(ctx, rel);
+        if (meta == null) {
+            meta = new JSONObject();
+        }
+        try {
+            java.util.Iterator<String> keys = patch.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                meta.put(key, patch.get(key));
+            }
+            writeFile(ctx, rel, META, "application/json",
+                    meta.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
     }
 
     /** Назначить записи набор тегов (пишется в meta.json внутри папки сессии). */
@@ -721,6 +879,14 @@ public final class SessionStore {
             s.durationSec = meta.optInt("durationSec", 0);
             s.title = meta.optString("title", "");
             s.transcriptStatus = meta.optString("transcriptStatus", STATUS_NONE);
+            s.textSource = meta.optString("textSource", "");
+            s.whisperStatus = meta.optString("whisperStatus", "");
+            s.whisperModel = meta.optString("whisperModel", "");
+            s.appliedToNote = meta.optBoolean("appliedToNote", false);
+            s.editedByUser = meta.optBoolean("editedByUser", false);
+            s.whisperSeconds = meta.optInt("whisperSeconds", 0);
+            s.whisperAudioSec = meta.optInt("whisperAudioSec", 0);
+            s.whisperVadSec = meta.optInt("whisperVadSec", 0);
             s.category = meta.optString("category", "");
             s.summary = meta.optString("summary", "");
             JSONArray tags = meta.optJSONArray("tags");
