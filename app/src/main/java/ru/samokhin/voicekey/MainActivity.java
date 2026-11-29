@@ -116,7 +116,9 @@ public class MainActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("Ai-2sound");
-        title.setTextSize(22);
+        title.setTextSize(20);
+        title.setSingleLine(true);
+        title.setIncludeFontPadding(false);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(TEXT);
         titles.addView(title);
@@ -171,6 +173,10 @@ public class MainActivity extends Activity {
         tabs.addView(tabList, tabParams2);
         root.addView(tabs);
 
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+
         search = new EditText(this);
         search.setHint("Поиск по тексту записи");
         search.setSingleLine(true);
@@ -178,10 +184,6 @@ public class MainActivity extends Activity {
         search.setTextColor(TEXT);
         search.setBackground(cardBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sp.setMargins(0, dp(12), 0, 0);
-        search.setLayoutParams(sp);
         search.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {
@@ -198,7 +200,34 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        root.addView(search);
+        searchRow.addView(search, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Кнопка сброса: чистит и поиск, и фильтры (теги, «С фото», «С холстом»).
+        TextView clear = new TextView(this);
+        clear.setText("×");
+        clear.setTextSize(22);
+        clear.setGravity(Gravity.CENTER);
+        clear.setTextColor(MUTED);
+        clear.setContentDescription("Сбросить поиск и фильтры");
+        clear.setBackground(cardBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        clearParams.setMargins(dp(8), 0, 0, 0);
+        clear.setLayoutParams(clearParams);
+        clear.setOnClickListener(v -> {
+            search.setText("");
+            selectedTags.clear();
+            filterPhotos = false;
+            filterSketches = false;
+            render();
+        });
+        searchRow.addView(clear);
+
+        LinearLayout.LayoutParams searchRowParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        searchRowParams.setMargins(0, dp(12), 0, 0);
+        root.addView(searchRow, searchRowParams);
+
 
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -646,12 +675,14 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(14);
+        b.setTextSize(12);
         b.setTextColor(TEXT);
         b.setBackground(cardBg(0xFFEDEFF3, 0xFFD7DAE0, 10));
-        b.setPadding(dp(10), 0, dp(10), 0);
-        b.setMinWidth(dp(44));
-        b.setMinimumWidth(dp(44));
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(36));
+        b.setMinimumHeight(dp(36));
         return b;
     }
 
