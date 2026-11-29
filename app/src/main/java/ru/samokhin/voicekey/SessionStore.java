@@ -119,6 +119,17 @@ public final class SessionStore {
             return false;
         }
 
+        /** Только снимки камеры (photo_*), без рисунков с холста. */
+        public List<Entry> photos() {
+            List<Entry> out = new ArrayList<>();
+            for (Entry e : files) {
+                if (e.name.toLowerCase(Locale.US).startsWith("photo_")) {
+                    out.add(e);
+                }
+            }
+            return out;
+        }
+
         public List<Entry> images() {
             List<Entry> out = new ArrayList<>();
             for (Entry e : files) {

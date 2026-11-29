@@ -287,7 +287,7 @@ public class MainActivity extends Activity {
                 return false; // выбраны несколько тегов — запись должна иметь все
             }
         }
-        if (filterPhotos && s.images().isEmpty()) {
+        if (filterPhotos && s.photos().isEmpty()) {
             return false;
         }
         if (filterSketches && !s.hasSketch()) {
