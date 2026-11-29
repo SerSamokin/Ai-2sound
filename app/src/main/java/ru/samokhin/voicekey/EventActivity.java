@@ -207,6 +207,17 @@ public class EventActivity extends Activity {
         wrp.setMargins(0, dp(8), 0, 0);
         root.addView(whisperRow, wrp);
 
+        Button hermes = smallButton("Спросить Hermes");
+        hermes.setOnClickListener(v -> {
+            Intent i = new Intent(this, HermesActivity.class);
+            i.putExtra(EXTRA_REL, rel);
+            startActivity(i);
+        });
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hp.setMargins(0, dp(8), 0, 0);
+        root.addView(hermes, hp);
+
         restoreButton = smallButton("Вернуть предыдущую версию");
         restoreButton.setVisibility(View.GONE);
         restoreButton.setOnClickListener(v -> restoreVersion());

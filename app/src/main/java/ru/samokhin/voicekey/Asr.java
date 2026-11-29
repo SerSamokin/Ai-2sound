@@ -98,6 +98,28 @@ public final class Asr {
         }
     }
 
+    /** Распознать короткий PCM (голосовое задание, 16 кГц моно). */
+    public static String recognizePcm(Context ctx, short[] pcm) throws Exception {
+        Model m = model(ctx);
+        Recognizer rec = new Recognizer(m, SAMPLE_RATE);
+        try {
+            rec.setWords(false);
+            int chunk = 4096;
+            for (int i = 0; i < pcm.length; i += chunk) {
+                int n = Math.min(chunk, pcm.length - i);
+                short[] part = new short[n];
+                System.arraycopy(pcm, i, part, 0, n);
+                rec.acceptWaveForm(part, n);
+            }
+            return textOf(rec.getFinalResult());
+        } finally {
+            try {
+                rec.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     /** Распаковать модель из assets (zip с корневой папкой внутри). */
     private static void unpack(Context ctx, File dir, File stamp) throws Exception {
         File base = dir.getParentFile();
