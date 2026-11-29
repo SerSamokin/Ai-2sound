@@ -253,7 +253,7 @@ public class MainActivity extends Activity {
         String q = query();
         List<SessionStore.Session> items = new ArrayList<>();
         for (SessionStore.Session s : sessions) {
-            if (q.isEmpty() || matches(s, q)) {
+            if (matches(s, q)) {
                 items.add(s);
             }
         }

@@ -310,7 +310,7 @@ public final class SessionStore {
     }
 
     /** Записать transcript.txt и обновить статус в meta.json. */
-    public static void saveTranscript(Context ctx, String rel, String text, String status) {
+    public static synchronized void saveTranscript(Context ctx, String rel, String text, String status) {
         writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         JSONObject old = readMetaObject(ctx, rel);
         long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
@@ -319,7 +319,7 @@ public final class SessionStore {
     }
 
     /** Сохранить правку текста из карточки события. */
-    public static void saveEditedTranscript(Context ctx, String rel, String text) {
+    public static synchronized void saveEditedTranscript(Context ctx, String rel, String text) {
         writeFile(ctx, rel, TRANSCRIPT, "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         JSONObject old = readMetaObject(ctx, rel);
         if (old != null && STATUS_DONE.equals(old.optString("transcriptStatus", ""))) {
@@ -332,7 +332,7 @@ public final class SessionStore {
     }
 
     /** Назначить записи набор тегов (пишется в meta.json внутри папки сессии). */
-    public static void setTags(Context ctx, String rel, List<TagStore.Tag> tags) {
+    public static synchronized void setTags(Context ctx, String rel, List<TagStore.Tag> tags) {
         JSONObject old = readMetaObject(ctx, rel);
         if (old == null) {
             old = new JSONObject();
@@ -371,7 +371,7 @@ public final class SessionStore {
     }
 
     /** Переименовать/задать заголовок записи. */
-    public static void setTitle(Context ctx, String rel, String title) {
+    public static synchronized void setTitle(Context ctx, String rel, String title) {
         JSONObject old = readMetaObject(ctx, rel);
         long started = old == null ? stampOf(rel) : parseIso(old.optString("timestamp", ""), stampOf(rel));
         int duration = old == null ? 0 : old.optInt("durationSec", 0);
