@@ -83,7 +83,7 @@ public class HermesActivity extends Activity {
         scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(16), dp(28));
+        root.setPadding(dp(16), dp(18), dp(16), dp(28));
         scroll.addView(root);
 
         Button back = smallButton("‹ Назад");
@@ -93,9 +93,10 @@ public class HermesActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Hermes");
         title.setTextSize(24);
+        title.setIncludeFontPadding(true);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(TEXT);
-        title.setPadding(0, dp(12), 0, dp(2));
+        title.setPadding(0, dp(14), 0, dp(6));
         root.addView(title);
 
         SessionStore.Session s = SessionStore.load(this, rel);

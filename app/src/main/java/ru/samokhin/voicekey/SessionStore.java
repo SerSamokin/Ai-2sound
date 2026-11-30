@@ -482,6 +482,54 @@ public final class SessionStore {
         patchMeta(ctx, rel, values);
     }
 
+    /** Текст конкретного источника: note | vosk | whisper_base | whisper_small. */
+    public static String sourceText(Context ctx, String rel, String source) {
+        switch (source) {
+            case "vosk":
+                return valueOr(readText(ctx, rel, VOSK_TXT), "");
+            case "small":
+                return valueOr(readText(ctx, rel, WHISPER_PREFIX + "small.txt"), "");
+            case "base":
+                return valueOr(readText(ctx, rel, WHISPER_PREFIX + "base.txt"), "");
+            default:
+                String note = readText(ctx, rel, NOTE);
+                if (note == null) {
+                    note = readText(ctx, rel, TRANSCRIPT);
+                }
+                return valueOr(note, "");
+        }
+    }
+
+    private static String valueOr(String value, String fallback) {
+        return value == null ? fallback : value;
+    }
+
+    /** Применить выбранный текст источника к заметке (с бэкапом предыдущей версии). */
+    public static synchronized void applyTextToNote(Context ctx, String rel, String text, String source) {
+        String note = readText(ctx, rel, NOTE);
+        if (note == null) {
+            note = readText(ctx, rel, TRANSCRIPT);
+        }
+        if (note != null && !note.trim().isEmpty() && !note.equals(text)) {
+            writeFile(ctx, rel, NOTE_BAK, "text/plain",
+                    note.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        writeFile(ctx, rel, NOTE, "text/plain",
+                text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        JSONObject patch = new JSONObject();
+        try {
+            patch.put("appliedToNote", true);
+            patch.put("textSource", source);
+        } catch (Exception ignored) {
+        }
+        patchMeta(ctx, rel, patch);
+    }
+
+    /** Есть ли текст от конкретного движка. */
+    public static boolean hasSource(Context ctx, String rel, String source) {
+        return !sourceText(ctx, rel, source).trim().isEmpty();
+    }
+
     /** Дописать поля в meta.json, не затирая остальные. */
     private static synchronized void patchMeta(Context ctx, String rel, JSONObject patch) {
         JSONObject meta = readMetaObject(ctx, rel);

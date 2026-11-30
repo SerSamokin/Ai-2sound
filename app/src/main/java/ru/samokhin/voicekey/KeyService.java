@@ -160,6 +160,12 @@ public class KeyService extends AccessibilityService {
 
     /** Компактная плашка: таймер и кнопки «Холст», «Фото», «Стоп», «×». */
     private void showPanel() {
+        if (!RecordService.recording) {
+            // Плашка имеет смысл только при идущей записи: после «Стоп» и в окне
+            // докидывания фото она висела с таймером 00:00 и не убиралась.
+            hidePanel();
+            return;
+        }
         if (panel != null) {
             updateTimer();
             return;
@@ -207,7 +213,9 @@ public class KeyService extends AccessibilityService {
             box.addView(chip("×", new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    hidePanel(); // запись продолжается
+                    // «×» — принудительное закрытие: снимаем оверлей и останавливаем запись.
+                    hidePanel();
+                    stopRecording();
                 }
             }));
 
@@ -254,9 +262,13 @@ public class KeyService extends AccessibilityService {
         if (t == null) {
             return;
         }
+        if (!RecordService.recording) {
+            hidePanel(); // аварийное завершение/стоп без уведомления
+            return;
+        }
         long start = RecordService.startedAt;
         if (start <= 0L) {
-            t.setText("● 00:00");
+            hidePanel();
             return;
         }
         long sec = (System.currentTimeMillis() - start) / 1000L;

@@ -275,8 +275,10 @@ public class StandbyService extends Service {
      * запись или ещё не истекли 10 минут докидывания фото/холста после «Стоп».
      */
     private void showPanelIfNeeded() {
-        boolean active = RecordService.recording || SessionStore.activeRel(this) != null;
-        if (active) {
+        // Только при реально идущей записи. Окно докидывания фото (10 минут после
+        // «Стоп») панель не поднимает: там таймер 00:00 и кнопки вели себя как
+        // «залипшая» плашка.
+        if (RecordService.recording) {
             KeyService.showPanelNow();
         }
     }

@@ -57,6 +57,9 @@ public class EventActivity extends Activity {
     private EditText textView;
     private Button playButton;
     private Button restoreButton;
+    private LinearLayout sourceRow;
+    private Button applySource;
+    private String viewSource = "note";
     private boolean applyOffered = false;
     private SeekBar seekBar;
     private MediaPlayer player;
@@ -154,6 +157,21 @@ public class EventActivity extends Activity {
         statusView.setTextColor(MUTED);
         statusView.setPadding(0, dp(6), 0, dp(6));
         root.addView(statusView);
+
+        HorizontalScrollView sourceScroll = new HorizontalScrollView(this);
+        sourceScroll.setHorizontalScrollBarEnabled(false);
+        sourceRow = new LinearLayout(this);
+        sourceRow.setOrientation(LinearLayout.HORIZONTAL);
+        sourceScroll.addView(sourceRow);
+        root.addView(sourceScroll);
+
+        applySource = smallButton("Применить к заметке");
+        applySource.setVisibility(View.GONE);
+        applySource.setOnClickListener(v -> applyViewedSource());
+        LinearLayout.LayoutParams asParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        asParams.setMargins(0, dp(4), 0, 0);
+        root.addView(applySource, asParams);
 
         textView = new EditText(this);
         textView.setHint("Текст расшифровки");
@@ -256,6 +274,8 @@ public class EventActivity extends Activity {
         currentTags.clear();
         currentTags.addAll(session.tags);
         renderTags();
+        viewSource = "note";
+        renderSources();
         if (restoreButton != null) {
             restoreButton.setVisibility(SessionStore.hasNoteBackup(this, rel)
                     ? View.VISIBLE : View.GONE);
@@ -418,6 +438,52 @@ public class EventActivity extends Activity {
     }
 
     // ----------------------------------------------------------- теги
+
+    /** Чипсы источников текста: заметка, Vosk, Whisper base/small. */
+    private void renderSources() {
+        if (sourceRow == null) {
+            return;
+        }
+        sourceRow.removeAllViews();
+        String[][] all = {
+                {"note", "Заметка"},
+                {"vosk", "Vosk"},
+                {"base", "Whisper base"},
+                {"small", "Whisper small"}
+        };
+        for (String[] item : all) {
+            final String key = item[0];
+            if (!"note".equals(key) && !SessionStore.hasSource(this, rel, key)) {
+                continue;
+            }
+            boolean active = viewSource.equals(key);
+            TextView chip = tagChip(item[1], active ? ACCENT : 0xFFEDEFF3,
+                    active ? Color.WHITE : TEXT);
+            chip.setOnClickListener(v -> {
+                viewSource = key;
+                textView.setText(SessionStore.sourceText(this, rel, key));
+                renderSources();
+            });
+            sourceRow.addView(chip);
+        }
+        if (applySource != null) {
+            applySource.setVisibility("note".equals(viewSource) ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void applyViewedSource() {
+        final String text = textView.getText().toString();
+        final String source = viewSource;
+        final String target = rel;
+        new Thread(() -> {
+            SessionStore.applyTextToNote(this, target, text, source);
+            runOnUiThread(() -> {
+                toast("Текст применён к заметке");
+                viewSource = "note";
+                load();
+            });
+        }, "apply-source").start();
+    }
 
     private void renderTags() {
         if (tagsBox == null) {
