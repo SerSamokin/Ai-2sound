@@ -55,7 +55,8 @@
 
         <activity android:name=".SettingsActivity" android:exported="false" />
 
-        <activity android:name=".HermesActivity" android:exported="false" />
+        <activity android:name=".ExtractedDataActivity" android:exported="false" />
+
 
         <activity android:name=".DrawActivity" android:exported="false" />
 

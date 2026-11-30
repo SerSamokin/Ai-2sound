@@ -59,8 +59,10 @@ public class EventActivity extends Activity {
     private Button restoreButton;
     private LinearLayout sourceRow;
     private Button applySource;
+    private android.widget.ProgressBar progress;
     private String viewSource = "note";
     private boolean applyOffered = false;
+    private boolean polling = false;
     private SeekBar seekBar;
     private MediaPlayer player;
     private boolean prepared = false;
@@ -158,6 +160,13 @@ public class EventActivity extends Activity {
         statusView.setPadding(0, dp(6), 0, dp(6));
         root.addView(statusView);
 
+        progress = new android.widget.ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setVisibility(View.GONE);
+        root.addView(progress, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6)));
+
         HorizontalScrollView sourceScroll = new HorizontalScrollView(this);
         sourceScroll.setHorizontalScrollBarEnabled(false);
         sourceRow = new LinearLayout(this);
@@ -208,6 +217,17 @@ public class EventActivity extends Activity {
         bp.setMargins(0, dp(10), 0, 0);
         root.addView(buttons, bp);
 
+        Button extract = smallButton("Данные из текста");
+        extract.setOnClickListener(v -> {
+            Intent i = new Intent(this, ExtractedDataActivity.class);
+            i.putExtra(EXTRA_REL, rel);
+            startActivity(i);
+        });
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ep.setMargins(0, dp(8), 0, 0);
+        root.addView(extract, ep);
+
         // Whisper: быстрая (base, в APK) и точная (small, скачивается) модели.
         LinearLayout whisperRow = new LinearLayout(this);
         whisperRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -224,17 +244,6 @@ public class EventActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         wrp.setMargins(0, dp(8), 0, 0);
         root.addView(whisperRow, wrp);
-
-        Button hermes = smallButton("Спросить Hermes");
-        hermes.setOnClickListener(v -> {
-            Intent i = new Intent(this, HermesActivity.class);
-            i.putExtra(EXTRA_REL, rel);
-            startActivity(i);
-        });
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hp.setMargins(0, dp(8), 0, 0);
-        root.addView(hermes, hp);
 
         restoreButton = smallButton("Вернуть предыдущую версию");
         restoreButton.setVisibility(View.GONE);
@@ -276,6 +285,16 @@ public class EventActivity extends Activity {
         renderTags();
         viewSource = "note";
         renderSources();
+        boolean busy = SessionStore.STATUS_PENDING.equals(session.transcriptStatus)
+                || SessionStore.STATUS_PENDING.equals(session.whisperStatus)
+                || "working".equals(session.whisperStatus);
+        if (progress != null) {
+            progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        }
+        if (busy && !polling) {
+            polling = true;
+            ui.postDelayed(this::pollOnce, 2500);
+        }
         if (restoreButton != null) {
             restoreButton.setVisibility(SessionStore.hasNoteBackup(this, rel)
                     ? View.VISIBLE : View.GONE);
@@ -730,6 +749,15 @@ public class EventActivity extends Activity {
         return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
     }
 
+    /** Пока идёт расшифровка — подтягиваем состояние каждые 2,5 с. */
+    private void pollOnce() {
+        polling = false;
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        load();
+    }
+
     private void startWhisper(String model) {
         if (session == null || !session.hasAudio()) {
             toast("В записи нет аудио");
@@ -848,7 +876,13 @@ public class EventActivity extends Activity {
         }
         TranscribeService.startOne(this, rel);
         statusView.setText("Расшифровка запущена…");
-        ui.postDelayed(this::load, 6000);
+        if (progress != null) {
+            progress.setVisibility(View.VISIBLE);
+        }
+        if (!polling) {
+            polling = true;
+            ui.postDelayed(this::pollOnce, 2500);
+        }
     }
 
     private void share() {
