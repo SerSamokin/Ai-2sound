@@ -677,11 +677,21 @@ public final class SessionStore {
         writeMeta(ctx, rel, started, durationSec, status, old, null);
     }
 
-    private static void writeMeta(Context ctx, String rel, long started, int durationSec,
-                                  String status, JSONObject old, String titleOverride) {
+    private static synchronized void writeMeta(Context ctx, String rel, long started, int durationSec,
+                                               String status, JSONObject old, String titleOverride) {
         try {
             Map<String, Object[]> files = scanFilesIn(ctx, rel);
+            // Начинаем с копии существующего meta.json: неизвестные и добавленные
+            // позже поля (textSource, whisperStatus, appliedToNote, editedByUser,
+            // замеры Whisper и т.п.) должны переживать любое обновление.
             JSONObject meta = new JSONObject();
+            if (old != null) {
+                java.util.Iterator<String> keys = old.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    meta.put(key, old.get(key));
+                }
+            }
             meta.put("id", old == null ? java.util.UUID.randomUUID().toString()
                     : old.optString("id", java.util.UUID.randomUUID().toString()));
             meta.put("session", nameOf(rel));
@@ -707,9 +717,15 @@ public final class SessionStore {
                 arr.put(item);
             }
             meta.put("files", arr);
-            meta.put("category", old == null ? "" : old.optString("category", ""));
-            meta.put("tags", old == null ? new JSONArray() : old.optJSONArray("tags"));
-            meta.put("summary", old == null ? "" : old.optString("summary", ""));
+            if (!meta.has("category")) {
+                meta.put("category", "");
+            }
+            if (!meta.has("tags")) {
+                meta.put("tags", new JSONArray());
+            }
+            if (!meta.has("summary")) {
+                meta.put("summary", "");
+            }
             meta.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
             writeFile(ctx, rel, META, "application/json",
                     meta.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));

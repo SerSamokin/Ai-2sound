@@ -31,8 +31,23 @@ public class TranscribeService extends Service {
     private static final int NOTIF_ID = 91;
     private static final int NOTIF_DONE = 92;
 
-    private volatile boolean cancelled = false;
-    private Thread worker;
+    /** Одновременно выполняется максимум одна расшифровка: очередь на один поток. */
+    private static final java.util.concurrent.ExecutorService WORKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.atomic.AtomicReference<Job> CURRENT =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** Задача расшифровки со своим флагом отмены — новый запуск не сбрасывает старый. */
+    private static final class Job {
+        final boolean one;
+        final String rel;
+        volatile boolean cancelled;
+
+        Job(boolean one, String rel) {
+            this.one = one;
+            this.rel = rel;
+        }
+    }
 
     public static void startOne(Context ctx, String rel) {
         Intent i = new Intent(ctx, TranscribeService.class);
@@ -60,38 +75,44 @@ public class TranscribeService extends Service {
         String action = intent == null ? null : intent.getAction();
         String one = intent == null ? null : intent.getStringExtra(EXTRA_REL);
         startForeground(NOTIF_ID, notification("Готовлю офлайн-модель…"));
-        if (worker != null && worker.isAlive()) {
-            cancelled = true; // новая задача отменяет прежнюю
+
+        Job job = new Job(ACTION_ONE.equals(action) && one != null, one);
+        Job previous = CURRENT.getAndSet(job);
+        if (previous != null) {
+            // Прежняя задача не убивается извне: она сама увидит флаг и завершится.
+            // Так два Vosk-прогона никогда не идут параллельно (single-thread executor).
+            previous.cancelled = true;
         }
-        cancelled = false;
-        worker = new Thread(() -> {
-            try {
-                boolean isOne = ACTION_ONE.equals(action) && one != null;
-                if (isOne) {
-                    transcribeOne(one);
-                } else {
-                    List<SessionStore.Session> all = SessionStore.list(this);
-                    for (SessionStore.Session s : all) {
-                        if (cancelled) {
-                            break;
-                        }
-                        if (s.hasAudio() && SessionStore.STATUS_PENDING.equals(s.transcriptStatus)) {
-                            transcribeOne(s.rel);
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "расшифровка: " + t);
-            } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                stopSelf();
-            }
-        }, "asr-worker");
-        worker.start();
+        WORKER.submit(() -> runJob(job));
         return START_NOT_STICKY;
     }
 
-    private void transcribeOne(String rel) {
+    private void runJob(Job job) {
+        try {
+            if (job.one) {
+                transcribeOne(job.rel, job);
+            } else {
+                List<SessionStore.Session> all = SessionStore.list(this);
+                for (SessionStore.Session s : all) {
+                    if (job.cancelled) {
+                        break;
+                    }
+                    if (s.hasAudio() && SessionStore.STATUS_PENDING.equals(s.transcriptStatus)) {
+                        transcribeOne(s.rel, job);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "расшифровка: " + t);
+        } finally {
+            if (CURRENT.compareAndSet(job, null)) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+            }
+        }
+    }
+
+    private void transcribeOne(String rel, Job job) {
         try {
             SessionStore.Session s = null;
             for (SessionStore.Session item : SessionStore.list(this)) {
@@ -100,11 +121,14 @@ public class TranscribeService extends Service {
                     break;
                 }
             }
-            if (s == null || s.audio() == null) {
+            if (s == null || s.audio() == null || job.cancelled) {
                 return;
             }
             update("Расшифровка: " + s.name);
             String text = Asr.transcribe(this, s.audio().uri);
+            if (job.cancelled) {
+                return; // задачу отменили, пока шло распознавание — результат не пишем
+            }
             if (text == null) {
                 text = "";
             }
@@ -182,7 +206,10 @@ public class TranscribeService extends Service {
 
     @Override
     public void onDestroy() {
-        cancelled = true;
+        Job job = CURRENT.get();
+        if (job != null) {
+            job.cancelled = true;
+        }
         super.onDestroy();
     }
 
