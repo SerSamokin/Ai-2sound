@@ -1,6 +1,7 @@
 package ru.samokhin.voicekey;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -8,23 +9,21 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
- * «Данные из текста»: офлайн-разбор заметки на параметры и значения.
+ * «Данные из текста»: офлайн-разбор заметки на параметры и список.
  *
- * Правила (без сети и моделей): пары «параметр: значение», числа с единицами,
- * даты и время. Результат — таблица или список, можно скопировать и отправить.
+ * Правила — в Extractor (по спецификации инспектора): прямой и обратный порядок,
+ * маркеры кодов, нормализация единиц и числительных, даты, перечисления.
+ * Здесь — два режима вывода (таблица / строка через запятую), правка и удаление
+ * ошибочных строк, копирование и отправка.
  */
 public class ExtractedDataActivity extends Activity {
 
@@ -36,12 +35,14 @@ public class ExtractedDataActivity extends Activity {
     private static final int ACCENT = 0xFF2F6FED;
 
     private String rel;
-    private List<Extractor.Item> items = new ArrayList<>();
+    private Extractor.Result result = new Extractor.Result();
     private boolean tableMode = true;
-    private TextView output;
+
     private TextView summary;
     private Button tableButton;
-    private Button listButton;
+    private Button compactButton;
+    private LinearLayout tableBox;
+    private TextView compactView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,8 +82,9 @@ public class ExtractedDataActivity extends Activity {
         summary.setTextColor(MUTED);
         root.addView(summary);
 
-        root.addView(hint("Из заметки вытаскиваются пары «параметр — значение», числа с единицами, "
-                + "даты и время. Всё считается на телефоне, без сети."));
+        root.addView(hint("Разбор идёт на телефоне, без сети: пары «параметр — значение», "
+                + "числа с единицами, коды, даты и перечни. Строку таблицы можно поправить "
+                + "или удалить касанием."));
 
         LinearLayout modes = new LinearLayout(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
@@ -91,8 +93,8 @@ public class ExtractedDataActivity extends Activity {
             tableMode = true;
             render();
         });
-        listButton = smallButton("Список");
-        listButton.setOnClickListener(v -> {
+        compactButton = smallButton("Через запятую");
+        compactButton.setOnClickListener(v -> {
             tableMode = false;
             render();
         });
@@ -100,27 +102,32 @@ public class ExtractedDataActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(8), 0, 0, 0);
-        modes.addView(listButton, lp);
+        modes.addView(compactButton, lp);
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         mp.setMargins(0, dp(12), 0, 0);
         root.addView(modes, mp);
 
-        output = new TextView(this);
-        output.setTextSize(12);
-        output.setTypeface(Typeface.MONOSPACE);
-        output.setTextColor(TEXT);
-        output.setTextIsSelectable(true);
-        output.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
-        output.setPadding(dp(12), dp(10), dp(12), dp(10));
-
-        HorizontalScrollView hscroll = new HorizontalScrollView(this);
-        hscroll.setHorizontalScrollBarEnabled(true);
-        hscroll.addView(output);
-        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(
+        tableBox = new LinearLayout(this);
+        tableBox.setOrientation(LinearLayout.VERTICAL);
+        tableBox.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        tableBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams tb = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        op.setMargins(0, dp(10), 0, 0);
-        root.addView(hscroll, op);
+        tb.setMargins(0, dp(10), 0, 0);
+        root.addView(tableBox, tb);
+
+        compactView = new TextView(this);
+        compactView.setTextSize(14);
+        compactView.setTextColor(TEXT);
+        compactView.setTextIsSelectable(true);
+        compactView.setBackground(roundBg(0xFFFFFFFF, 0xFFE5E7EB, 12));
+        compactView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        compactView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.setMargins(0, dp(10), 0, 0);
+        root.addView(compactView, cp);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -161,38 +168,123 @@ public class ExtractedDataActivity extends Activity {
         new Thread(() -> {
             SessionStore.Session s = SessionStore.load(this, rel);
             String text = s == null ? "" : SessionStore.transcript(this, s);
-            List<Extractor.Item> found = Extractor.extract(text);
+            Extractor.Result found = Extractor.extract(text);
             runOnUiThread(() -> {
-                items.clear();
-                items.addAll(found);
-                summary.setText(items.isEmpty()
-                        ? "Параметров и чисел не найдено"
-                        : "Найдено параметров: " + items.size());
+                result = found;
                 render();
             });
         }, "extract").start();
     }
 
     private void render() {
-        if (output == null) {
+        if (tableBox == null) {
             return;
         }
-        if (items.isEmpty()) {
-            output.setText("В тексте записи нет данных, из которых можно собрать таблицу.\n"
-                    + "Подойдут строки вида «розетка 220 В», «срок — 5 декабря», «автомат 16 А».");
-            return;
+        boolean empty = result.isEmpty();
+        summary.setText(empty
+                ? "Параметры и перечисления в тексте не найдены"
+                : "Найдено параметров: " + result.items.size()
+                + (result.listItems.isEmpty()
+                ? "" : " · перечислений: " + result.listItems.size()));
+
+        tableBox.removeAllViews();
+        compactView.setText(result.isEmpty() ? "" : Extractor.asCompact(result));
+
+        if (empty) {
+            TextView none = new TextView(this);
+            none.setText("Параметры и перечисления в тексте не найдены.\n"
+                    + "Подойдут фразы вида «розетка 220 В», «16 А автомат», "
+                    + "«кабель 3 на 2.5», «срок до 5 декабря».");
+            none.setTextSize(14);
+            none.setTextColor(MUTED);
+            none.setPadding(dp(4), dp(6), dp(4), dp(6));
+            tableBox.addView(none);
+        } else {
+            TextView head = new TextView(this);
+            head.setText("Параметр — значение  (касание: правка/удаление)");
+            head.setTextSize(12);
+            head.setTextColor(MUTED);
+            head.setPadding(dp(2), 0, dp(2), dp(6));
+            tableBox.addView(head);
+            for (int i = 0; i < result.items.size(); i++) {
+                final int index = i;
+                Extractor.Item item = result.items.get(i);
+                tableBox.addView(tableRow(item, index));
+            }
+            if (!result.listItems.isEmpty()) {
+                TextView list = new TextView(this);
+                list.setText("Список: " + String.join(", ", result.listItems));
+                list.setTextSize(13);
+                list.setTextColor(TEXT);
+                list.setPadding(dp(2), dp(10), dp(2), dp(4));
+                tableBox.addView(list);
+            }
         }
-        output.setText(text());
+
+        tableBox.setVisibility(tableMode ? View.VISIBLE : View.GONE);
+        compactView.setVisibility(tableMode ? View.GONE : View.VISIBLE);
         tableButton.setBackground(roundBg(tableMode ? ACCENT : 0xFFFFFFFF,
                 tableMode ? ACCENT : 0xFFE5E7EB, 10));
         tableButton.setTextColor(tableMode ? Color.WHITE : TEXT);
-        listButton.setBackground(roundBg(tableMode ? 0xFFFFFFFF : ACCENT,
+        compactButton.setBackground(roundBg(tableMode ? 0xFFFFFFFF : ACCENT,
                 tableMode ? 0xFFE5E7EB : ACCENT, 10));
-        listButton.setTextColor(tableMode ? TEXT : Color.WHITE);
+        compactButton.setTextColor(tableMode ? TEXT : Color.WHITE);
+    }
+
+    /** Строка таблицы: тап → изменить значение или удалить. */
+    private View tableRow(Extractor.Item item, final int index) {
+        TextView row = new TextView(this);
+        row.setText(item.name + "  —  " + item.value);
+        row.setTextSize(14);
+        row.setTextColor(TEXT);
+        row.setPadding(dp(4), dp(9), dp(4), dp(9));
+        row.setOnClickListener(v -> editRow(index));
+        return row;
+    }
+
+    private void editRow(final int index) {
+        if (index < 0 || index >= result.items.size()) {
+            return;
+        }
+        Extractor.Item item = result.items.get(index);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        final EditText nameField = new EditText(this);
+        nameField.setText(item.name);
+        nameField.setSingleLine(true);
+        box.addView(nameField);
+
+        final EditText valueField = new EditText(this);
+        valueField.setText(item.value);
+        valueField.setSingleLine(true);
+        box.addView(valueField);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Параметр")
+                .setView(box)
+                .setNegativeButton("Отмена", null)
+                .setNeutralButton("Удалить", (d, w) -> {
+                    result.items.remove(index);
+                    render();
+                })
+                .setPositiveButton("Сохранить", (d, w) -> {
+                    String name = nameField.getText().toString().trim();
+                    String value = valueField.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        result.items.remove(index);
+                    } else {
+                        item.name = name;
+                        item.value = value;
+                    }
+                    render();
+                })
+                .show();
     }
 
     private String text() {
-        return tableMode ? Extractor.asTable(items) : Extractor.asList(items);
+        return tableMode ? Extractor.asTable(result) : Extractor.asCompact(result);
     }
 
     private TextView hint(String text) {
