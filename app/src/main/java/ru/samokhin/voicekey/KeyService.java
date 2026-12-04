@@ -33,8 +33,11 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
     private static volatile KeyService instance;
-    /** Холст прячет плашку: она перекрывала его тулбар. */
-    private static volatile boolean suppressed;
+    /**
+     * Сколько экранов холста открыто: плашка скрывается, пока счётчик больше нуля.
+     * Счётчик, а не флаг: onStart новой активности приходит раньше onStop старой.
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger suppressed = new java.util.concurrent.atomic.AtomicInteger();
 
     private WindowManager wm;
     private View panel;
@@ -162,10 +165,15 @@ public class KeyService extends AccessibilityService {
 
     /**
      * Скрыть плашку на время открытого холста и вернуть её обратно.
-     * Флаг запоминается и при отсутствии службы — панель не всплывёт позже.
+     * Счётчик держится и при отсутствии службы — панель не всплывёт позже.
      */
     public static void setPanelSuppressed(boolean on) {
-        suppressed = on;
+        int n = on ? suppressed.incrementAndGet() : suppressed.decrementAndGet();
+        if (n < 0) {
+            suppressed.set(0); // лишний onStop без парного onStart
+            n = 0;
+        }
+        final boolean hide = n > 0;
         final KeyService s = instance;
         if (s == null) {
             return;
@@ -174,7 +182,7 @@ public class KeyService extends AccessibilityService {
             if (instance != s) {
                 return;
             }
-            if (suppressed) {
+            if (hide) {
                 s.hidePanel();
             } else {
                 s.showPanel();
@@ -184,7 +192,7 @@ public class KeyService extends AccessibilityService {
 
     /** Компактная плашка: таймер и кнопки «Холст», «Фото», «Стоп», «×». */
     private void showPanel() {
-        if (suppressed) {
+        if (suppressed.get() > 0) {
             return; // холст на экране: плашка ему мешает
         }
         if (!RecordService.recording) {
