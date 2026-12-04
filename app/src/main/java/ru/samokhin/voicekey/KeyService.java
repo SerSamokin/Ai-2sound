@@ -33,6 +33,8 @@ public class KeyService extends AccessibilityService {
     public static final String KEY_LAST_TRIGGER = "last_trigger_ms";
 
     private static volatile KeyService instance;
+    /** Холст прячет плашку: она перекрывала его тулбар. */
+    private static volatile boolean suppressed;
 
     private WindowManager wm;
     private View panel;
@@ -158,8 +160,33 @@ public class KeyService extends AccessibilityService {
         });
     }
 
+    /**
+     * Скрыть плашку на время открытого холста и вернуть её обратно.
+     * Флаг запоминается и при отсутствии службы — панель не всплывёт позже.
+     */
+    public static void setPanelSuppressed(boolean on) {
+        suppressed = on;
+        final KeyService s = instance;
+        if (s == null) {
+            return;
+        }
+        s.ui.post(() -> {
+            if (instance != s) {
+                return;
+            }
+            if (suppressed) {
+                s.hidePanel();
+            } else {
+                s.showPanel();
+            }
+        });
+    }
+
     /** Компактная плашка: таймер и кнопки «Холст», «Фото», «Стоп», «×». */
     private void showPanel() {
+        if (suppressed) {
+            return; // холст на экране: плашка ему мешает
+        }
         if (!RecordService.recording) {
             // Плашка имеет смысл только при идущей записи: после «Стоп» и в окне
             // докидывания фото она висела с таймером 00:00 и не убиралась.

@@ -3,6 +3,7 @@ package ru.samokhin.voicekey;
 import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -10,12 +11,13 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -37,6 +39,15 @@ public class DrawActivity extends Activity {
     };
 
     private CanvasView canvasView;
+    private TextView timerView;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            updateTimer();
+            ui.postDelayed(this, 1000L);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,40 +66,52 @@ public class DrawActivity extends Activity {
         int pad = dp(8);
         root.setPadding(pad, pad, pad, pad);
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        // Тулбар в две строки: цвета + ластик, затем кнопки. Одной строкой
+        // кнопки уезжали за край и были недоступны.
+        LinearLayout colorsRow = new LinearLayout(this);
+        colorsRow.setOrientation(LinearLayout.HORIZONTAL);
+        colorsRow.setGravity(Gravity.CENTER_VERTICAL);
 
         for (int c : COLORS) {
             TextView sw = new TextView(this);
             sw.setText("  ");
             sw.setBackgroundColor(c);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
             lp.setMargins(dp(3), dp(3), dp(3), dp(3));
             sw.setLayoutParams(lp);
             sw.setOnClickListener(v -> canvasView.setColor(c));
-            bar.addView(sw);
+            colorsRow.addView(sw);
         }
 
+        timerView = new TextView(this);
+        timerView.setTextSize(13);
+        timerView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        timerView.setLayoutParams(tlp);
+        colorsRow.addView(timerView);
+
         Button eraser = new Button(this);
-        eraser.setText("Стереть");
+        eraser.setText("Ластик");
+        eraser.setAllCaps(false);
+        eraser.setTextSize(13);
         eraser.setOnClickListener(v -> canvasView.setEraser(true));
-        bar.addView(eraser);
+        colorsRow.addView(eraser);
 
-        Button clear = new Button(this);
-        clear.setText("Очистить");
-        clear.setOnClickListener(v -> canvasView.clear());
-        bar.addView(clear);
+        root.addView(colorsRow);
 
-        Button save = new Button(this);
-        save.setText("Сохранить");
-        save.setOnClickListener(v -> saveImage());
-        bar.addView(save);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        scroll.addView(bar);
-        root.addView(scroll);
+        actions.addView(actionButton("Очистить", v -> canvasView.clear()));
+        actions.addView(actionButton("Сохранить", v -> saveImage()));
+
+        // Запись останавливается отсюда: плашка на время холста скрыта.
+        actions.addView(actionButton("Стоп", v -> stopRecording()));
+        actions.addView(actionButton("Готово", v -> finish()));
+
+        root.addView(actions);
 
         canvasView = new CanvasView(this);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
@@ -97,6 +120,62 @@ public class DrawActivity extends Activity {
         root.addView(canvasView);
 
         setContentView(root);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // Плавающая плашка записи перекрывала тулбар холста: пока холст открыт,
+        // прячем её, при возврате в приложение она появится снова.
+        KeyService.setPanelSuppressed(true);
+        ui.post(ticker);
+    }
+
+    @Override
+    protected void onStop() {
+        ui.removeCallbacks(ticker);
+        KeyService.setPanelSuppressed(false);
+        super.onStop();
+    }
+
+    private Button actionButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(13);
+        b.setPadding(dp(2), 0, dp(2), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void stopRecording() {
+        try {
+            Intent stop = new Intent(this, RecordService.class);
+            stop.setAction(RecordService.ACTION_STOP);
+            startService(stop);
+        } catch (Exception e) {
+            toast("Не удалось остановить запись");
+        }
+    }
+
+    private void updateTimer() {
+        if (timerView == null) {
+            return;
+        }
+        if (!RecordService.recording) {
+            timerView.setText("");
+            return;
+        }
+        long start = RecordService.startedAt;
+        if (start <= 0L) {
+            timerView.setText("");
+            return;
+        }
+        long sec = (System.currentTimeMillis() - start) / 1000L;
+        timerView.setText(String.format(Locale.US, "● %02d:%02d", sec / 60, sec % 60));
     }
 
     private void saveImage() {
